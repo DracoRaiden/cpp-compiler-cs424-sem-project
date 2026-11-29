@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PrismCC++ | Interactive Compiler Workbench</title>
+<style>
+  :root {
+    --bg: #0b0f19;
+    --panel: #111827;
+    --panel-2: #172033;
+    --border: #263248;
+    --text: #e5e7eb;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 18px;
+    background: linear-gradient(90deg, #0f172a, #111827);
+    border-bottom: 1px solid var(--border);
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    color: #0b0f19;
+    font-size: 15px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 17px;
+    letter-spacing: 0.3px;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #1e293b;
+    border: 1px solid var(--border);
+    color: var(--accent);
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  select, button {
+    font-family: var(--sans);
+    font-size: 13px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 7px 12px;
+    cursor: pointer;
+  }
+  button.primary {
+    background: linear-gradient(135deg, #0284c7, #4f46e5);
+    border-color: transparent;
+    font-weight: 600;
+    color: #fff;
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button.secondary:hover { border-color: var(--accent); }
+  .toggle-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: 6px;
+  }
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 42% 58%;
+    min-height: 0;
+  }
+  .left-pane, .right-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .left-pane {
+    border-right: 1px solid var(--border);
+  }
+  .pane-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+  }
+  .editor-wrap {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    background: #0d1322;
+    position: relative;
+  }
+  .line-nums {
+    width: 44px;
+    padding: 12px 6px;
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.5;
+    color: #475569;
+    background: #0a0f1c;
+    border-right: 1px solid var(--border);
+    overflow: hidden;
+    user-select: none;
+  }
+  textarea#codeEditor {
+    flex: 1;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: #e2e8f0;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.5;
+    padding: 12px;
+    tab-size: 4;
+    overflow: auto;
+  }
+  .io-section {
+    height: 220px;
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .io-grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 32% 68%;
+    min-height: 0;
+  }
+  .stdin-box {
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  textarea#stdinBox {
+    flex: 1;
+    border: none;
+    outline: none;
+    resize: none;
+    background: #0a0f1c;
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 8px 10px;
+  }
+  .terminal-out {
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.45;
+    overflow: auto;
+    white-space: pre-wrap;
+    background: #070b14;
+  }
+  .tabs {
+    display: flex;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .tab-btn {
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 10px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .tab-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    background: #131c31;
+  }
+  .tab-content {
+    flex: 1;
+    overflow: auto;
+    padding: 16px;
+    background: #0d1322;
+  }
+  .hidden { display: none !important; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  th, td {
+    text-align: left;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    background: var(--panel);
+    color: var(--accent);
+    position: sticky;
+    top: 0;
+    font-family: var(--sans);
+    font-size: 11px;
+    text-transform: uppercase;
+  }
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+  }
+  .kpi .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .kpi .val { font-size: 22px; font-weight: 700; margin-top: 4px; color: var(--accent); }
+  .kpi .val.green { color: var(--green); }
+  pre.code-view {
+    margin: 0;
+    padding: 14px;
+    background: #080d18;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow: auto;
+    white-space: pre;
+  }
+  .split-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  .layout-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .layout-card h3 { margin: 0 0 8px 0; font-size: 14px; color: var(--accent); }
+  .slot-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 6px 10px;
+    border-radius: 5px;
+    background: #0b1120;
+    border: 1px solid #1e293b;
+    margin-bottom: 5px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .pill-pub { color: var(--green); }
+  .pill-priv { color: var(--amber); }
+  .diag-err { color: var(--red); }
+  .diag-ok { color: var(--green); }
+  .ast-node { margin-left: 16px; border-left: 1px dashed #334155; padding-left: 10px; }
+  .ast-lbl { font-family: var(--mono); font-size: 12px; padding: 2px 0; }
+  .ast-kind { color: var(--accent-2); font-weight: 600; }
+  .ast-type { color: var(--green); font-size: 11px; }
+  .search-bar {
+    width: 100%;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 13px;
+  }
+  svg.cfg-svg {
+    width: 100%;
+    background: #080d18;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 14px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">P++</div>
+    <div>
+      <h1>PrismCC++ Compiler Workbench</h1>
+      <div style="font-size:11px;color:var(--muted)" id="teamSubtitle">CC CS424 Compiler Construction &amp; OEL Project</div>
+    </div>
+    <span class="badge">x86-64 Intel / SysV ABI</span>
+  </div>
+  <div class="controls">
+    <select id="exampleSelect" title="Load sample C++ program"></select>
+    <label class="toggle-pill">
+      <input type="checkbox" id="optToggle" checked />
+      <span>Optimizer (-O1)</span>
+    </label>
+    <button class="secondary" onclick="compileSource(false)">Compile &amp; Inspect</button>
+    <button class="primary" onclick="compileSource(true)">Compile &amp; Run Native</button>
+    <button class="secondary" onclick="generateReport()">Generate Report</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <div class="left-pane">
+    <div class="pane-header">
+      <span>PrismCC++ Source Editor</span>
+      <span id="statusBadge" style="text-transform:none;">Ready</span>
+    </div>
+    <div class="editor-wrap">
+      <div class="line-nums" id="lineNums">1</div>
+      <textarea id="codeEditor" spellcheck="false"></textarea>
+    </div>
+    <div class="io-section">
+      <div class="pane-header">
+        <span>Program Stdin &amp; Native Execution / Diagnostics Console</span>
+        <span id="timingInfo" style="text-transform:none;"></span>
+      </div>
+      <div class="io-grid">
+        <div class="stdin-box">
+          <div style="padding:4px 8px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border);">STDIN (for cin &gt;&gt;)</div>
+          <textarea id="stdinBox" placeholder="Optional input lines..."></textarea>
+        </div>
+        <div class="terminal-out" id="consoleOut">Click "Compile &amp; Run Native" to compile to x86-64 assembly, link via gcc -no-pie, and execute.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="right-pane">
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('tokens', this)">1. Lexer Tokens</button>
+      <button class="tab-btn" onclick="switchTab('ast', this)">2. AST Explorer</button>
+      <button class="tab-btn" onclick="switchTab('semantic', this)">3. Symbols &amp; Memory</button>
+      <button class="tab-btn" onclick="switchTab('tac', this)">4. TAC IR (Raw vs Opt)</button>
+      <button class="tab-btn" onclick="switchTab('opt', this)">5. Optimizer &amp; CFG</button>
+      <button class="tab-btn" onclick="switchTab('asm', this)">6. x86-64 Assembly</button>
+      <button class="tab-btn" onclick="switchTab('report', this)">7. Report Pack</button>
+    </div>
+    <div class="tab-content" id="tabBody">
+      <div id="tab-tokens"></div>
+      <div id="tab-ast" class="hidden"></div>
+      <div id="tab-semantic" class="hidden"></div>
+      <div id="tab-tac" class="hidden"></div>
+      <div id="tab-opt" class="hidden"></div>
+      <div id="tab-asm" class="hidden"></div>
+      <div id="tab-report" class="hidden">
+        <p style="color:var(--muted)">Click <b>Generate Report</b> in the top bar to generate all 8 CS424 report sections via <code>scripts/generate_report_pack.py</code>.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let lastData = null;
+
+function escHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function updateLineNumbers() {
+  const ed = document.getElementById("codeEditor");
+  const lines = ed.value.split("\n").length;
+  let buf = [];
+  for (let i = 1; i <= lines; i++) buf.push(i);
+  document.getElementById("lineNums").innerText = buf.join("\n");
+}
+
+document.getElementById("codeEditor").addEventListener("input", updateLineNumbers);
+document.getElementById("codeEditor").addEventListener("scroll", function() {
+  document.getElementById("lineNums").scrollTop = this.scrollTop;
+});
+document.getElementById("codeEditor").addEventListener("keydown", function(e) {
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const s = this.selectionStart, end = this.selectionEnd;
+    this.value = this.value.substring(0, s) + "    " + this.value.substring(end);
+    this.selectionStart = this.selectionEnd = s + 4;
+    updateLineNumbers();
+  }
+});
+
+function switchTab(id, btn) {
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  document.querySelectorAll("#tabBody > div").forEach(d => d.classList.add("hidden"));
+  document.getElementById("tab-" + id).classList.remove("hidden");
+}
+
+async function init() {
+  const res = await fetch("/api/info");
+  const info = await res.json();
+  if (info.team && info.team.group_members) {
+    const names = info.team.group_members.map(m => m.name).join(" • ");
+    document.getElementById("teamSubtitle").textContent =
+      (info.team.course || "CC CS424") + " | Team: " + names;
+  }
+  const sel = document.getElementById("exampleSelect");
+  sel.innerHTML = "";
+  (info.examples || []).forEach(name => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    sel.appendChild(opt);
+  });
+  sel.addEventListener("change", () => loadExample(sel.value));
+  if (info.examples && info.examples.length > 0) {
+    await loadExample(info.examples[0]);
+    await compileSource(true);
+  }
+}
+
+async function loadExample(name) {
+  const res = await fetch("/api/example?name=" + encodeURIComponent(name));
+  const data = await res.json();
+  if (data.code !== undefined) {
+    document.getElementById("codeEditor").value = data.code;
+    updateLineNumbers();
+  }
+}
+
+async function compileSource(doRun) {
+  const code = document.getElementById("codeEditor").value;
+  const opt = document.getElementById("optToggle").checked;
+  const stdinVal = document.getElementById("stdinBox").value;
+  document.getElementById("statusBadge").textContent = "Compiling...";
+
+  const res = await fetch("/api/compile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, opt, run: doRun, stdin: stdinVal })
+  });
+  const data = await res.json();
+  lastData = data;
+  renderAll(data);
+}
+
+function renderAll(d) {
+  const badge = document.getElementById("statusBadge");
+  const timing = document.getElementById("timingInfo");
+  const cons = document.getElementById("consoleOut");
+
+  if (d.success) {
+    badge.innerHTML = `<span class="diag-ok">Compiled OK (${d.opt_level})</span>`;
+  } else {
+    badge.innerHTML = `<span class="diag-err">Compilation Failed</span>`;
+  }
+
+  let tText = `Compile: ${d.compile_ms || 0} ms`;
+  if (d.execution && d.execution.ran) tText += ` | Native Run: ${d.execution.exec_ms} ms (exit ${d.execution.exit_code})`;
+  timing.textContent = tText;
+
+  let cHtml = "";
+  if (d.diagnostics && d.diagnostics.length > 0) {
+    cHtml += `<div class="diag-err">` + d.diagnostics.map(dg =>
+      `${escHtml(dg.phase)} ${escHtml(dg.severity)} [${dg.line}:${dg.col}]: ${escHtml(dg.message)}\n${escHtml(dg.snippet)}`
+    ).join("\n\n") + `</div>\n`;
+  }
+  if (d.execution) {
+    if (d.execution.stdout) cHtml += `<div style="color:#f8fafc">${escHtml(d.execution.stdout)}</div>`;
+    if (d.execution.stderr) cHtml += `<div class="diag-err">${escHtml(d.execution.stderr)}</div>`;
+    if (!d.execution.stdout && !d.execution.stderr && d.execution.ran) {
+      cHtml += `<div class="diag-ok">(Program exited with code ${d.execution.exit_code}, no output)</div>`;
+    }
+  } else if (d.success) {
+    cHtml += `<div class="diag-ok">Compilation succeeded. Inspect phases on the right or click "Compile & Run Native".</div>`;
+  }
+  cons.innerHTML = cHtml;
+
+  renderTokens(d.tokens || []);
+  renderAST(d.ast, d.ast_text || "");
+  renderSemantic(d.semantic);
+  renderTAC(d.raw_tac_text || "", d.optimized_tac_text || "", d.raw_tac, d.optimized_tac);
+  renderOptimizer(d.optimization, d.cfg_after || []);
+  renderAsm(d.assembly || "");
+}
+
+function renderTokens(tokens) {
+  const el = document.getElementById("tab-tokens");
+  el.innerHTML = `
+    <input class="search-bar" id="tokFilter" placeholder="Filter tokens by type or lexeme..." oninput="filterTokens()" />
+    <div style="margin-bottom:8px;font-size:12px;color:var(--muted)">Total Tokens: <b>${tokens.length}</b></div>
+    <table id="tokTable">
+      <thead><tr><th>#</th><th>Line:Col</th><th>Token Type</th><th>Lexeme</th><th>Literal Value</th></tr></thead>
+      <tbody>${tokens.map((t, i) => `
+        <tr><td>${i + 1}</td><td>${t.line}:${t.col}</td><td style="color:var(--accent)">${escHtml(t.type)}</td>
+        <td>${escHtml(t.lexeme)}</td><td style="color:var(--green)">${escHtml(t.literal)}</td></tr>`).join("")}
+      </tbody>
+    </table>`;
+}
+
+function filterTokens() {
+  const q = document.getElementById("tokFilter").value.toLowerCase();
+  document.querySelectorAll("#tokTable tbody tr").forEach(tr => {
+    tr.style.display = tr.innerText.toLowerCase().includes(q) ? "" : "none";
+  });
+}
+
+function renderAstNode(node) {
+  if (!node) return "";
+  const typeTag = node.type ? ` <span class="ast-type">: ${escHtml(node.type)}</span>` : "";
+  if (!node.children || node.children.length === 0) {
+    return `<div class="ast-lbl"><span class="ast-kind">${escHtml(node.kind)}</span> [${escHtml(node.label)}]${typeTag}</div>`;
+  }
+  return `<details open class="ast-node">
+    <summary class="ast-lbl"><span class="ast-kind">${escHtml(node.kind)}</span> [${escHtml(node.label)}]${typeTag}</summary>
+    ${node.children.map(renderAstNode).join("")}
+  </details>`;
+}
+
+function renderAST(ast, astText) {
+  const el = document.getElementById("tab-ast");
+  if (!ast) { el.innerHTML = `<p class="diag-err">No AST available due to syntax errors.</p>`; return; }
+  el.innerHTML = `
+    <div class="split-2">
+      <div style="background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;max-height:74vh;">
+        <h3 style="margin-top:0;font-size:13px;color:var(--accent)">Interactive AST</h3>
+        ${renderAstNode(ast)}
+      </div>
+      <div>
+        <h3 style="margin-top:0;font-size:13px;color:var(--accent)">ASCII AST Tree</h3>
+        <pre class="code-view" style="max-height:70vh;">${escHtml(astText)}</pre>
+      </div>
+    </div>`;
+}
+
+function renderSemantic(sem) {
+  const el = document.getElementById("tab-semantic");
+  if (!sem) { el.innerHTML = `<p style="color:var(--muted)">Semantic analysis did not run.</p>`; return; }
+
+  let layoutsHtml = `<h3 style="margin-top:0;font-size:14px;color:var(--accent)">Struct / Class Memory Layouts</h3>`;
+  if (!sem.layouts || sem.layouts.length === 0) {
+    layoutsHtml += `<p style="color:var(--muted)">No user-defined structs or classes.</p>`;
+  } else {
+    layoutsHtml += sem.layouts.map(c => `
+      <div class="layout-card">
+        <h3>${escHtml(c.kind)} ${escHtml(c.name)} <span style="float:right;color:var(--green)">${c.byte_size} bytes</span></h3>
+        ${(c.fields || []).map(f => `
+          <div class="slot-row">
+            <span>+${f.offset} (${f.byte_size}B)</span>
+            <span class="${f.access === 'public' ? 'pill-pub' : 'pill-priv'}">${escHtml(f.access)}</span>
+            <span>${escHtml(f.type)} <b>${escHtml(f.name)}</b></span>
+          </div>`).join("")}
+        ${(c.methods || []).map(m => `
+          <div class="slot-row" style="border-color:#312e81;">
+            <span>${m.is_constructor ? 'ctor' : 'method'}</span>
+            <span class="${m.access === 'public' ? 'pill-pub' : 'pill-priv'}">${escHtml(m.access)}</span>
+            <span>${escHtml(m.mangled_name)}(${(m.params || []).map(escHtml).join(", ")})</span>
+          </div>`).join("")}
+      </div>`).join("");
+  }
+
+  let scopesHtml = `<h3 style="margin-top:0;font-size:14px;color:var(--accent)">Cactus-Stack Symbol Table</h3>`;
+  scopesHtml += (sem.scopes || []).map(sc => `
+    <div class="layout-card">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Scope #${sc.id}: <b>${escHtml(sc.name)}</b> (parent=${sc.parent_id})</div>
+      ${sc.symbols.length === 0 ? `<div style="font-size:12px;color:#64748b">&lt;empty&gt;</div>` : `
+      <table><thead><tr><th>Name</th><th>Kind</th><th>Type</th><th>IR Name</th><th>Size</th></tr></thead>
+      <tbody>${sc.symbols.map(s => `<tr><td>${escHtml(s.name)}</td><td>${escHtml(s.kind)}</td>
+        <td style="color:var(--green)">${escHtml(s.type)}</td><td>${escHtml(s.ir_name)}</td><td>${s.byte_size}B</td></tr>`).join("")}
+      </tbody></table>`}
+    </div>`).join("");
+
+  el.innerHTML = `<div class="split-2"><div>${layoutsHtml}</div><div>${scopesHtml}</div></div>`;
+}
+
+function renderTAC(rawText, optText, rawJson, optJson) {
+  const el = document.getElementById("tab-tac");
+  if (!rawText) { el.innerHTML = `<p style="color:var(--muted)">IR generation requires error-free semantic analysis.</p>`; return; }
+  el.innerHTML = `
+    <div class="split-2">
+      <div>
+        <h3 style="margin-top:0;font-size:13px;color:var(--amber)">Unoptimized TAC IR</h3>
+        <pre class="code-view" style="max-height:70vh;">${escHtml(rawText)}</pre>
+      </div>
+      <div>
+        <h3 style="margin-top:0;font-size:13px;color:var(--green)">Optimized TAC IR</h3>
+        <pre class="code-view" style="max-height:70vh;">${escHtml(optText)}</pre>
+      </div>
+    </div>`;
+}
+
+function renderCfgSvg(cfg) {
+  const blocks = cfg.blocks || [];
+  if (blocks.length === 0) return "";
+  const cols = 3;
+  const bw = 240, bh = 86, gx = 40, gy = 40;
+  const rows = Math.ceil(blocks.length / cols);
+  const w = cols * (bw + gx) + 40;
+  const h = rows * (bh + gy) + 40;
+
+  const pos = blocks.map((b, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    return { x: 20 + c * (bw + gx), y: 20 + r * (bh + gy), b };
+  });
+
+  let edges = "";
+  pos.forEach((p, idx) => {
+    (p.b.succs || []).forEach(sId => {
+      const tgt = pos[sId];
+      if (!tgt) return;
+      const x1 = p.x + bw / 2, y1 = p.y + bh;
+      const x2 = tgt.x + bw / 2, y2 = tgt.y;
+      edges += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#arrow)" opacity="0.75"/>`;
+    });
+  });
+
+  let nodes = pos.map(p => {
+    const preview = (p.b.instructions || []).slice(0, 3).map(escHtml).join(" | ");
+    return `<g>
+      <rect x="${p.x}" y="${p.y}" width="${bw}" height="${bh}" rx="8" fill="#111827" stroke="#334155" stroke-width="1.5"/>
+      <text x="${p.x + 10}" y="${p.y + 20}" fill="#38bdf8" font-size="12" font-weight="bold" font-family="monospace">${escHtml(p.b.name)} (${(p.b.instructions||[]).length} ins)</text>
+      <text x="${p.x + 10}" y="${p.y + 42}" fill="#cbd5e1" font-size="10" font-family="monospace">${preview.slice(0, 34)}</text>
+      <text x="${p.x + 10}" y="${p.y + 62}" fill="#64748b" font-size="10" font-family="monospace">succs: [${(p.b.succs||[]).map(s => "BB"+s).join(", ")}]</text>
+    </g>`;
+  }).join("");
+
+  return `<div style="margin-bottom:14px;">
+    <div style="font-size:12px;color:var(--accent);margin-bottom:4px;font-family:monospace">CFG: ${escHtml(cfg.func_name)} (${blocks.length} blocks)</div>
+    <svg class="cfg-svg" viewBox="0 0 ${w} ${h}" height="${Math.min(h, 320)}">
+      <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#38bdf8"/></marker></defs>
+      ${edges}${nodes}
+    </svg>
+  </div>`;
+}
+
+function renderOptimizer(opt, cfgs) {
+  const el = document.getElementById("tab-opt");
+  if (!opt) { el.innerHTML = `<p style="color:var(--muted)">No optimization data.</p>`; return; }
+  const m = opt.metrics || {};
+  const passEntries = Object.entries(m.pass_counts || {});
+  el.innerHTML = `
+    <div class="card-grid">
+      <div class="kpi"><div class="lbl">Instructions Before</div><div class="val">${m.instrs_before || 0}</div></div>
+      <div class="kpi"><div class="lbl">Instructions After</div><div class="val green">${m.instrs_after || 0}</div></div>
+      <div class="kpi"><div class="lbl">IR Reduction</div><div class="val green">${(m.reduction_pct || 0).toFixed(2)}%</div></div>
+      <div class="kpi"><div class="lbl">Basic Blocks</div><div class="val">${m.blocks_before || 0} &rarr; ${m.blocks_after || 0}</div></div>
+    </div>
+    <div class="layout-card">
+      <h3>Per-Pass Transformation Counts</h3>
+      ${passEntries.length === 0 ? `<div style="color:var(--muted);font-size:12px">No transformations (or -O0 active).</div>` :
+        passEntries.map(([k, v]) => `<div class="slot-row"><span>${escHtml(k)}</span><b style="color:var(--green)">${v}</b></div>`).join("")}
+    </div>
+    <h3 style="font-size:14px;color:var(--accent)">Control Flow Graphs (Post-Optimization)</h3>
+    ${(cfgs || []).map(renderCfgSvg).join("")}
+    <h3 style="font-size:14px;color:var(--accent)">Transformation Log (${(opt.log || []).length} events)</h3>
+    <table><thead><tr><th>Iter</th><th>Function::BB</th><th>Pass</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>${(opt.log || []).map(e => `<tr><td>${e.iteration}</td><td>${escHtml(e.func)}::${escHtml(e.block)}</td>
+        <td style="color:var(--accent)">${escHtml(e.pass)}</td><td style="color:var(--amber)">${escHtml(e.before)}</td>
+        <td style="color:var(--green)">${escHtml(e.after)}</td></tr>`).join("")}
+      </tbody>
+    </table>`;
+}
+
+function renderAsm(asm) {
+  const el = document.getElementById("tab-asm");
+  if (!asm) { el.innerHTML = `<p style="color:var(--muted)">No assembly generated.</p>`; return; }
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <h3 style="margin:0;font-size:14px;color:var(--accent)">x86-64 Linux Assembly (Intel Syntax, System V ABI)</h3>
+      <button class="secondary" onclick="copyAsm()">Copy Assembly</button>
+    </div>
+    <pre class="code-view" style="max-height:70vh;">${escHtml(asm)}</pre>`;
+}
+
+function copyAsm() {
+  if (lastData && lastData.assembly) {
+    navigator.clipboard.writeText(lastData.assembly);
+  }
+}
+
+async function generateReport() {
+  document.getElementById("statusBadge").textContent = "Generating report...";
+  const res = await fetch("/api/report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}"
+  });
+  const data = await res.json();
+  document.getElementById("statusBadge").textContent = data.ok ? "Report Generated" : "Report Error";
+  const el = document.getElementById("tab-report");
+  if (data.markdown) {
+    el.innerHTML = `<div style="margin-bottom:8px;color:var(--green);font-size:13px;">Generated <code>report_pack/PrismCCpp_Report_Pack.md</code></div>
+      <pre class="code-view" style="white-space:pre-wrap;max-height:70vh;">${escHtml(data.markdown)}</pre>`;
+    document.querySelectorAll(".tab-btn")[6].click();
+  } else {
+    el.innerHTML = `<pre class="diag-err">${escHtml(data.error || "Unknown error")}</pre>`;
+  }
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "compiler_name": "PrismCC++",
+  "version": "1.0.0",
+  "course": "CC CS424 Compiler Construction Term Project & OEL Project",
+  "target_architecture": "x86-64 Linux (Intel Syntax, System V AMD64 ABI)",
+  "implementation_language": "C++17 with Flex & Bison",
+  "group_members": [
+    {
+      "name": "Mahd Zeeshan",
+      "role": "Team Lead & Compiler Architect (Parser, Semantic Analyzer, Codegen)",
+      "reg_no": "CS-424-Lead"
+    },
+    {
+      "name": "Group Member 2",
+      "role": "Front-End & IR Engineer (Lexer, AST, TAC Generator)",
+      "reg_no": "TBD"
+    },
+    {
+      "name": "Group Member 3",
+      "role": "Optimizer, Tooling & UI Engineer (CFG Passes, Web Workbench, Testing)",
+      "reg_no": "TBD"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+# Compiled binaries & build artifacts
+build/
+prismcc
+prismcc.exe
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.dylib
+*.out
+*.exe
+*.bin
+*.s
+
+# Generated Flex / Bison outputs (outside build/)
+lex.yy.c
+lex.yy.cpp
+*.tab.c
+*.tab.cpp
+*.tab.h
+*.tab.hpp
+*.output
+
+# Generated report artifacts
+report_pack/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Editor / IDE / OS / temp files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+*.zip
