@@ -299,8 +299,7 @@ void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<P
             text_out_ << "    push rax\n";
         }
     }
-
-    for (const auto& rp : reg_params) {
+     for (const auto& rp : reg_params) {
         if (rp.param.is_float) {
             emitLoadFloat(rp.param.val, xmm_regs[rp.reg_idx]);
         } else {
@@ -308,9 +307,10 @@ void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<P
         }
     }
 
+   
+
     text_out_ << "    mov eax, " << xmm_idx << "\n";
     text_out_ << "    call " << asmFuncName(call_ins.src1) << "\n";
-
     int total_pop = stack_bytes + align_pad;
     if (total_pop > 0) {
         text_out_ << "    add rsp, " << total_pop << "\n";
@@ -324,11 +324,9 @@ void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<P
         }
     }
 }
-
 void X86CodeGenerator::emitFunction(const TACFunction& fn) {
     layoutFunctionFrame(fn);
     cur_func_end_label_ = ".L_epilogue_" + fn.name;
-
     std::string afn = asmFuncName(fn.name);
     text_out_ << "\n.globl " << afn << "\n";
     text_out_ << ".type " << afn << ", @function\n";
@@ -336,12 +334,9 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
     text_out_ << "    push rbp\n";
     text_out_ << "    mov rbp, rsp\n";
     text_out_ << "    sub rsp, " << cur_frame_size_ << "\n";
-
     emitPrologueParams(fn);
-
     std::vector<PendingParam> pending_params;
-
-    for (const auto& ins : fn.instrs) {
+     for (const auto& ins : fn.instrs) {
         if (ins.op == TACOp::LABEL) {
             text_out_ << asmLabelName(ins.dst) << ":\n";
             continue;
@@ -349,8 +344,9 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
         if (ins.op == TACOp::NOP) {
             continue;
         }
+   
 
-        text_out_ << "    # " << ins.toString() << "\n";
+        text_out_ << " #" << ins.toString() << "\n";
 
         switch (ins.op) {
             case TACOp::PARAM:
