@@ -7,18 +7,13 @@
   "group_members": [
     {
       "name": "Mahd Zeeshan",
-      "role": "Team Lead & Compiler Architect (Parser, Semantic Analyzer, Codegen)",
-      "reg_no": "CS-424-Lead"
+      "role": "Team Lead & Compiler Architect (Parser, Semantic Analyzer, Codegen, Optimizer, Tooling & UI Engineer)",
+      "reg_no": "2023462"
     },
     {
-      "name": "Group Member 2",
+      "name": "Ammar Saleem",
       "role": "Front-End & IR Engineer (Lexer, AST, TAC Generator)",
-      "reg_no": "TBD"
-    },
-    {
-      "name": "Group Member 3",
-      "role": "Optimizer, Tooling & UI Engineer (CFG Passes, Web Workbench, Testing)",
-      "reg_no": "TBD"
+      "reg_no": "2023378"
     }
   ]
 }
