@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 
+# Repository and output paths anchored to the project root.
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PRISMCC = os.path.join(ROOT_DIR, "prismcc")
 TEAM_JSON = os.path.join(ROOT_DIR, "config", "team.json")
@@ -17,6 +18,7 @@ OUT_DIR = os.path.join(ROOT_DIR, "report_pack")
 
 
 def run_cmd(cmd):
+    """Run a command from ROOT_DIR with a 20s timeout and return (rc, stdout, stderr)."""
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -29,6 +31,7 @@ def run_cmd(cmd):
 
 
 def write_txt(filename, content):
+    """Write UTF-8 text content into OUT_DIR/filename and return its full path."""
     path = os.path.join(OUT_DIR, filename)
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
@@ -36,6 +39,7 @@ def write_txt(filename, content):
 
 
 def main():
+    """Compile sample programs and write per-section TXT files plus the combined Markdown report."""
     if not os.path.isfile(PRISMCC):
         sys.stderr.write("Error: prismcc binary not found. Run 'make' first.\n")
         sys.exit(1)
@@ -84,12 +88,14 @@ def main():
     run_cmd([PRISMCC, ex2, "--out-dir", dump2])
     run_cmd([PRISMCC, ex3, "--out-dir", dump3])
 
+    # Run valid examples natively for execution output; capture stderr for the error demo.
     _, run1_out, _ = run_cmd([PRISMCC, ex1, "--run"])
     _, run2_out, _ = run_cmd([PRISMCC, ex2, "--run"])
     _, run3_out, _ = run_cmd([PRISMCC, ex3, "--run"])
     _, _, err4_out = run_cmd([PRISMCC, ex4])
 
     def read_dump(folder, fname):
+        """Read a compiler phase-dump file if present, returning empty string otherwise."""
         p = os.path.join(folder, fname)
         if os.path.isfile(p):
             with open(p, "r", encoding="utf-8") as f:
@@ -153,7 +159,7 @@ def main():
     )
     write_txt("08_interface.txt", sec8)
 
-    # Combined Markdown Report Pack
+    # Combined Markdown Report Pack (uses truncated excerpts for large token/AST/asm dumps)
     with open(ex1, "r", encoding="utf-8") as f: ex1_src = f.read()
     with open(ex2, "r", encoding="utf-8") as f: ex2_src = f.read()
     with open(ex3, "r", encoding="utf-8") as f: ex3_src = f.read()

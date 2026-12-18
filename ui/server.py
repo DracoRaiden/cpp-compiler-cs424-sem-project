@@ -15,6 +15,7 @@ import tempfile
 import time
 import urllib.parse
 
+# Project paths resolved relative to this script so it works from any cwd.
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 UI_DIR = os.path.dirname(os.path.abspath(__file__))
 PRISMCC_BIN = os.path.join(ROOT_DIR, "prismcc")
@@ -25,10 +26,14 @@ REPORT_MD = os.path.join(ROOT_DIR, "report_pack", "PrismCCpp_Report_Pack.md")
 
 
 class PrismHandler(http.server.BaseHTTPRequestHandler):
+    """HTTP request handler serving the workbench UI and compiler JSON API."""
+
     def log_message(self, fmt, *args):
+        """Prefix standard request logs with the PrismCC++ UI tag."""
         sys.stderr.write("[PrismCC++ UI] %s - %s\n" % (self.address_string(), fmt % args))
 
     def _send_json(self, status, obj):
+        """Serialize obj to UTF-8 JSON and send it with caching disabled."""
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -38,6 +43,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_file(self, path, content_type):
+        """Serve a static file from disk, or respond with 404 if missing."""
         if not os.path.isfile(path):
             self.send_error(404, "Not found")
             return
@@ -50,13 +56,16 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        """Route GET requests for the workbench page, /api/info, and /api/example."""
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        # Serve the single-page workbench frontend.
         if path == "/" or path == "/index.html":
             self._send_file(os.path.join(UI_DIR, "index.html"), "text/html; charset=utf-8")
             return
 
+        # GET /api/info: return team metadata and sorted list of bundled .cpp examples.
         if path == "/api/info":
             team = {}
             if os.path.isfile(CONFIG_PATH):
@@ -68,8 +77,10 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"team": team, "examples": examples})
             return
 
+        # GET /api/example?name=<file>: return the source code of a single example.
         if path == "/api/example":
             qs = urllib.parse.parse_qs(parsed.query)
+            # Strip directory components to prevent path traversal outside EXAMPLES_DIR.
             name = os.path.basename(qs.get("name", [""])[0])
             fpath = os.path.join(EXAMPLES_DIR, name)
             if not name or not os.path.isfile(fpath):
@@ -83,6 +94,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
         self.send_error(404, "Endpoint not found")
 
     def do_POST(self):
+        """Parse JSON POST bodies and dispatch /api/compile and /api/report."""
         parsed = urllib.parse.urlparse(self.path)
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
@@ -92,10 +104,12 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Invalid JSON body"})
             return
 
+        # POST /api/compile: invoke prismcc and optionally assemble, link, and execute.
         if parsed.path == "/api/compile":
             self._handle_compile(payload)
             return
 
+        # POST /api/report: regenerate the 8-section CS424 report pack.
         if parsed.path == "/api/report":
             self._handle_report()
             return
@@ -103,6 +117,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
         self.send_error(404, "Endpoint not found")
 
     def _handle_compile(self, payload):
+        """Compile submitted source in an isolated temp dir, optionally running it natively."""
         if not os.path.isfile(PRISMCC_BIN):
             self._send_json(500, {"error": "prismcc binary not built. Run 'make' first."})
             return
@@ -112,6 +127,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
         do_run = bool(payload.get("run", True))
         stdin_data = payload.get("stdin", "")
 
+        # Use a dedicated temporary directory so concurrent requests do not collide.
         tmpdir = tempfile.mkdtemp(prefix="prismcc_ui_")
         src_path = os.path.join(tmpdir, "program.cpp")
         asm_path = os.path.join(tmpdir, "program.s")
@@ -121,6 +137,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
             with open(src_path, "w", encoding="utf-8") as f:
                 f.write(code)
 
+            # Request full phase output as JSON; only write .s to disk when linking/running.
             cmd = [PRISMCC_BIN, src_path, "-O1" if opt else "-O0", "--json"]
             if do_run:
                 cmd.extend(["-o", asm_path])
@@ -150,6 +167,8 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
             result["compile_ms"] = compile_ms
             result["execution"] = None
 
+            # Link the emitted x86-64 assembly with gcc (-no-pie matches non-PIC codegen)
+            # and run the resulting binary with a 5-second timeout against infinite loops.
             if result.get("success") and do_run:
                 link_proc = subprocess.Popen(
                     ["gcc", "-no-pie", asm_path, "-o", bin_path],
@@ -199,6 +218,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(500, {"success": False, "error": str(exc)})
         finally:
+            # Best-effort cleanup of per-request build artifacts and temp directory.
             for p in (src_path, asm_path, bin_path):
                 if os.path.exists(p):
                     try:
@@ -211,6 +231,7 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
                 pass
 
     def _handle_report(self):
+        """Run scripts/generate_report_pack.py and return the generated Markdown."""
         try:
             proc = subprocess.Popen(
                 [sys.executable, REPORT_SCRIPT],
@@ -233,10 +254,12 @@ class PrismHandler(http.server.BaseHTTPRequestHandler):
 
 
 class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    """Multi-threaded HTTP server that reuses the socket immediately on restart."""
     allow_reuse_address = True
 
 
 def main():
+    """Bind the local workbench server on 127.0.0.1 using CLI arg, PRISMCC_PORT, or 8424."""
     port = int(os.environ.get("PRISMCC_PORT", "8424"))
     if len(sys.argv) > 1:
         port = int(sys.argv[1])

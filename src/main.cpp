@@ -1,3 +1,8 @@
+// PrismCC++ compiler driver (entry point).
+// Parses CLI options, orchestrates the 6-phase pipeline (lexer, parser,
+// semantic analyzer, TAC IR generator, CFG optimizer, x86-64 code generator),
+// emits text/JSON artifacts, and optionally invokes gcc to assemble/link/run.
+
 #include "codegen/x86_codegen.hpp"
 #include "common/diagnostics.hpp"
 #include "common/json_writer.hpp"
@@ -18,6 +23,7 @@
 #include <string>
 #include <sys/stat.h>
 
+// Flex/Bison globals and entry point; yyparse() populates g_ast_root.
 extern FILE* yyin;
 extern int yyparse();
 extern void yyrestart(FILE* input_file);
@@ -28,6 +34,7 @@ extern std::unique_ptr<Program> g_ast_root;
 
 using namespace prismcc;
 
+// Reads an entire file in binary mode into a string; sets *ok if non-null.
 static std::string readFile(const std::string& path, bool* ok) {
     std::ifstream ifs(path.c_str(), std::ios::in | std::ios::binary);
     if (!ifs) {
@@ -40,6 +47,7 @@ static std::string readFile(const std::string& path, bool* ok) {
     return oss.str();
 }
 
+// Writes content verbatim to path in binary mode; returns true on success.
 static bool writeFile(const std::string& path, const std::string& content) {
     std::ofstream ofs(path.c_str(), std::ios::out | std::ios::binary);
     if (!ofs) return false;
@@ -47,6 +55,7 @@ static bool writeFile(const std::string& path, const std::string& content) {
     return ofs.good();
 }
 
+// Creates dir (and missing parents) via mkdir -p for --out-dir artifact dumps.
 static void ensureDir(const std::string& dir) {
     if (dir.empty()) return;
     std::string cmd = "mkdir -p \"" + dir + "\"";
@@ -54,6 +63,7 @@ static void ensureDir(const std::string& dir) {
     (void)rc;
 }
 
+// Prints CLI usage and supported flags to stdout.
 static void printUsage(const char* prog) {
     std::cout << "PrismCC++ — C++ Subset to x86-64 Linux Assembly Compiler\n"
               << "Usage: " << prog << " <source.cpp> [options]\n\n"
@@ -75,6 +85,8 @@ static void printUsage(const char* prog) {
               << "  -h, --help         Show this help message\n";
 }
 
+// Orchestrates argument parsing, all 6 compilation phases, artifact output,
+// and optional native linking/execution. Returns 0 on success, 1 on failure.
 int main(int argc, char** argv) {
     std::string input_path;
     std::string asm_out_path;
@@ -143,6 +155,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Reset shared front-end state; source is buffered in diag for caret snippets
+    // while Flex reads the same file via a separate FILE* stream.
     DiagnosticEngine diag;
     diag.setSource(input_path, source);
     resetLexerState(&diag);
@@ -153,6 +167,7 @@ int main(int argc, char** argv) {
         std::cerr << "Error: Failed to open '" << input_path << "' for scanning\n";
         return 1;
     }
+    // Phases 1 & 2: Lexical analysis (Flex) and parsing (Bison).
     yyin = fp;
     yyrestart(fp);
     int parse_rc = yyparse();
@@ -167,6 +182,8 @@ int main(int argc, char** argv) {
         ast_json = ASTPrinter::toJson(*g_ast_root);
     }
 
+    // Phase 3: Semantic analysis. Re-serialize the AST afterward so dumps
+    // include any annotations attached in place during analysis.
     SemanticAnalyzer sem(diag);
     bool sem_ok = false;
     if (parse_ok) {
@@ -183,6 +200,8 @@ int main(int argc, char** argv) {
     std::string asm_code;
     bool compile_ok = parse_ok && sem_ok && !diag.hasErrors();
 
+    // Phases 4–6: TAC IR generation, CFG optimization, and x86-64 codegen.
+    // Gated on clean front-end completion so downstream passes never inspect partial ASTs.
     if (compile_ok) {
         IRGenerator ir_gen(sem.typeRegistry());
         raw_tac = ir_gen.generate(*g_ast_root);
@@ -241,6 +260,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Emit only JSON on stdout in --json mode so diagnostics/dumps never corrupt it.
     if (json_mode) {
         std::cout << full_json;
         return compile_ok ? 0 : 1;
@@ -309,6 +329,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Normalize non-zero exit statuses from std::system (wait status) to 1.
     int run_rc = 0;
     if (run_binary) {
         std::string exec_cmd = "\"" + effective_bin + "\"";
@@ -318,6 +339,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Remove scratch assembly/binary files only when created implicitly by the driver.
     if (temp_asm) std::remove(effective_asm.c_str());
     if (temp_bin) std::remove(effective_bin.c_str());
     return run_rc;

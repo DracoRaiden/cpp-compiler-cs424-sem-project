@@ -1,3 +1,10 @@
+// =============================================================================
+// ast_printer.cpp — AST serialization implementation for PrismCC++ (Phase 2).
+//
+// Lowers the heterogeneous AST (`Program`, `Stmt`, `Expr`, declarations) into a
+// uniform intermediate `TreeNode` representation first, so both `toAsciiTree`
+// and `toJson` stay structurally consistent without duplicating traversal logic.
+// =============================================================================
 #include "parser/ast_printer.hpp"
 #include "common/json_writer.hpp"
 
@@ -7,18 +14,21 @@ namespace prismcc {
 
 namespace {
 
+/// Format-agnostic tree node shared by the ASCII and JSON emitters.
 struct TreeNode {
     std::string kind;
     std::string label;
     int line = 0;
     int col = 0;
-    std::string type_info;
+    std::string type_info; // Non-empty only when Phase 3 populated a valid SemType
     std::vector<TreeNode> children;
 };
 
 TreeNode makeExprTree(const Expr* e);
 TreeNode makeStmtTree(const Stmt* s);
 
+/// Converts a variable declaration (local, global, or `for`-init) into a `TreeNode`,
+/// attaching synthetic `Init` / `CtorArgs` wrapper nodes when present.
 TreeNode makeVarDeclTree(const VarDecl* v) {
     TreeNode n;
     n.kind = "VarDecl";
@@ -49,6 +59,8 @@ TreeNode makeVarDeclTree(const VarDecl* v) {
     return n;
 }
 
+/// Converts an expression subtree via RTTI dispatch (`dynamic_cast`),
+/// preserving `inferred_type` when Phase 3 has resolved it (i.e., not `Error`).
 TreeNode makeExprTree(const Expr* e) {
     TreeNode n;
     if (!e) {
@@ -124,6 +136,8 @@ TreeNode makeExprTree(const Expr* e) {
     return n;
 }
 
+/// Converts a statement subtree into a `TreeNode`, using explicit wrapper nodes
+/// (`Cond`, `Then`, `Else`, `Update`) where optional clauses would otherwise be ambiguous.
 TreeNode makeStmtTree(const Stmt* s) {
     TreeNode n;
     if (!s) {
@@ -229,6 +243,7 @@ TreeNode makeStmtTree(const Stmt* s) {
     return n;
 }
 
+/// Converts the root `Program` and its top-level classes, functions, and globals.
 TreeNode makeProgramTree(const Program& prog) {
     TreeNode root;
     root.kind = "Program";
@@ -297,6 +312,8 @@ TreeNode makeProgramTree(const Program& prog) {
     return root;
 }
 
+/// Recursively formats `n` using box-drawing branches (`├──`, `└──`, `│`).
+/// The root prints without a branch prefix; `type_info` is appended as `: <type>`.
 void writeAsciiNode(std::ostringstream& oss, const TreeNode& n, const std::string& prefix,
                     bool is_last, bool is_root) {
     if (!is_root) {
@@ -320,6 +337,7 @@ void writeAsciiNode(std::ostringstream& oss, const TreeNode& n, const std::strin
     }
 }
 
+/// Recursively serializes `n` into a JSON object; omits `"type"` when unannotated.
 void writeJsonNode(JsonWriter& jw, const TreeNode& n) {
     jw.beginObject();
     jw.kv("kind", n.kind);

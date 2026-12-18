@@ -1,3 +1,7 @@
+// Phase 5 (CFG Construction & 5-Pass Fixpoint Optimizer) — PrismCC++
+// Implements leader-based CFG construction, flattening back to linear TAC,
+// and human-readable / JSON serialization.
+
 #include "optimizer/cfg.hpp"
 #include "common/json_writer.hpp"
 
@@ -7,22 +11,32 @@
 
 namespace prismcc {
 
+// Returns true for control-transfer opcodes that terminate a basic block.
 static bool isTerminator(TACOp op) {
     return op == TACOp::GOTO || op == TACOp::IF_FALSE ||
            op == TACOp::IF_TRUE || op == TACOp::RETURN;
 }
 
+// Appends block index `v` only if absent (avoids duplicate edges when a
+// conditional branch targets its immediate fall-through block).
 static void addUniqueEdge(std::vector<int>& vec, int v) {
     if (std::find(vec.begin(), vec.end(), v) == vec.end()) {
         vec.push_back(v);
     }
 }
 
+// Constructs a function CFG in three passes:
+//   1. Mark leaders (first instruction, branch targets/LABELs, instructions
+//      immediately following a terminator).
+//   2. Slice instructions at each leader into numbered basic blocks (BB0..BBn)
+//      and record label -> block index mappings.
+//   3. Connect `succs` and `preds` based on each block's final instruction.
 FunctionCFG buildFunctionCFG(const TACFunction& fn) {
     FunctionCFG cfg;
     cfg.func_name = fn.name;
     const auto& instrs = fn.instrs;
     if (instrs.empty()) {
+        // Ensure every function CFG has at least a single empty entry block (BB0).
         BasicBlock bb;
         bb.id = 0;
         bb.name = "BB0";
@@ -30,6 +44,7 @@ FunctionCFG buildFunctionCFG(const TACFunction& fn) {
         return cfg;
     }
 
+    // 1. Identify basic block leaders.
     size_t n = instrs.size();
     std::vector<bool> is_leader(n, false);
     is_leader[0] = true;
@@ -42,6 +57,7 @@ FunctionCFG buildFunctionCFG(const TACFunction& fn) {
         }
     }
 
+    // 2. Partition instructions at leaders and index labels for edge resolution.
     std::unordered_map<std::string, int> label_to_bb;
     BasicBlock cur;
     for (size_t i = 0; i < n; ++i) {
@@ -62,6 +78,7 @@ FunctionCFG buildFunctionCFG(const TACFunction& fn) {
         cfg.blocks.push_back(std::move(cur));
     }
 
+    // 3. Wire directed control-flow edges from each block's trailing instruction.
     int nb = static_cast<int>(cfg.blocks.size());
     for (int i = 0; i < nb; ++i) {
         BasicBlock& bb = cfg.blocks[static_cast<size_t>(i)];
@@ -86,6 +103,7 @@ FunctionCFG buildFunctionCFG(const TACFunction& fn) {
         } else if (last.op == TACOp::RETURN) {
             // Exit block: no successors
         } else {
+            // Non-terminator ending: implicit fall-through to the next block.
             if (i + 1 < nb) {
                 addUniqueEdge(bb.succs, i + 1);
                 addUniqueEdge(cfg.blocks[static_cast<size_t>(i + 1)].preds, i);
@@ -96,6 +114,8 @@ FunctionCFG buildFunctionCFG(const TACFunction& fn) {
     return cfg;
 }
 
+// Linearizes `cfg` back into `out_fn.instrs`, preserving existing block order
+// (which preserves implicit fall-through edges).
 void flattenCFG(const FunctionCFG& cfg, TACFunction& out_fn) {
     out_fn.instrs.clear();
     for (const auto& bb : cfg.blocks) {
@@ -105,6 +125,7 @@ void flattenCFG(const FunctionCFG& cfg, TACFunction& out_fn) {
     }
 }
 
+// Builds a CFG for each function defined in `prog`.
 std::vector<FunctionCFG> buildProgramCFG(const TACProgram& prog) {
     std::vector<FunctionCFG> out;
     for (const auto& fn : prog.functions) {
@@ -113,6 +134,7 @@ std::vector<FunctionCFG> buildProgramCFG(const TACProgram& prog) {
     return out;
 }
 
+// Renders all function CFGs, including predecessor/successor lists and TAC.
 std::string cfgToText(const std::vector<FunctionCFG>& cfgs) {
     std::ostringstream oss;
     oss << "=== CONTROL FLOW GRAPH (CFG) ===\n";
@@ -138,6 +160,7 @@ std::string cfgToText(const std::vector<FunctionCFG>& cfgs) {
     return oss.str();
 }
 
+// Serializes all function CFGs as a JSON array of `{func_name, blocks}`.
 std::string cfgToJson(const std::vector<FunctionCFG>& cfgs) {
     JsonWriter jw;
     jw.beginArray();

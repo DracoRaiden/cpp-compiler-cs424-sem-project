@@ -1,11 +1,16 @@
 #pragma once
 
+// Lightweight, header-only streaming JSON serializer for PrismCC++.
+// Used across all phases to export diagnostics, tokens, ASTs, IR, CFGs,
+// and optimization telemetry without external JSON dependencies.
+
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace prismcc {
 
+// Escapes quotes, backslashes, and ASCII control bytes (< 0x20) for JSON strings.
 inline std::string jsonEscape(const std::string& s) {
     std::ostringstream oss;
     for (size_t i = 0; i < s.size(); ++i) {
@@ -31,10 +36,15 @@ inline std::string jsonEscape(const std::string& s) {
     return oss.str();
 }
 
+// Returns s escaped and wrapped in double quotes as a JSON string literal.
 inline std::string jsonStr(const std::string& s) {
     return "\"" + jsonEscape(s) + "\"";
 }
 
+// Stateful streaming JSON builder supporting compact or 2-space-indented output.
+// Tracks open container frames (stack_), whether each container already holds an
+// element (has_elements), and whether a key was just written (just_wrote_key_) so
+// callers do not have to manage separating commas or indentation manually.
 class JsonWriter {
 public:
     explicit JsonWriter(bool pretty = true) : pretty_(pretty) {}
@@ -108,6 +118,7 @@ public:
         std::ostringstream tmp;
         tmp << v;
         std::string s = tmp.str();
+        // Standard JSON forbids NaN/Infinity; clamp non-finite values to 0.
         if (s == "nan" || s == "-nan" || s == "inf" || s == "-inf") {
             oss_ << "0";
         } else {
@@ -128,6 +139,7 @@ public:
         markElementWritten();
     }
 
+    // Convenience helpers emitting a "key": value pair inside an open object.
     void kv(const std::string& k, const std::string& v) { key(k); value(v); }
     void kv(const std::string& k, const char* v) { key(k); value(v); }
     void kv(const std::string& k, long long v) { key(k); value(v); }
@@ -139,6 +151,7 @@ public:
     std::string str() const { return oss_.str(); }
 
 private:
+    // Nesting state for an open JSON object or array.
     struct Frame {
         bool is_object;
         bool has_elements;
@@ -153,6 +166,8 @@ private:
         return std::string(stack_.size() * 2, ' ');
     }
 
+    // Emits a comma and indentation before a new element or key, skipping both
+    // right after key() so the value is placed directly after ": ".
     void maybeComma() {
         if (just_wrote_key_) {
             just_wrote_key_ = false;
@@ -168,6 +183,7 @@ private:
         }
     }
 
+    // Marks the enclosing container non-empty so subsequent entries get a comma.
     void markElementWritten() {
         just_wrote_key_ = false;
         if (!stack_.empty()) {

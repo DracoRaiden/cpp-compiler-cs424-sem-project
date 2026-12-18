@@ -1,3 +1,11 @@
+// =============================================================================
+// Phase 3: Semantic Analyzer — Symbol Table & Type Registry Implementation
+//
+// Implements ClassLayout member lookups, TypeRegistry sizing (uniform 8-byte
+// qword slots and array-parameter pointer decay), cactus-stack scope management
+// with unique IR naming, and text/JSON serialization for both tables.
+// =============================================================================
+
 #include "semantic/symbol_table.hpp"
 #include "common/json_writer.hpp"
 
@@ -20,6 +28,7 @@ const MethodInfo* ClassLayout::findMethod(const std::string& mname) const {
     return nullptr;
 }
 
+// Constructors are differentiated strictly by arity (no type-based overloading).
 const MethodInfo* ClassLayout::findConstructor(size_t arg_count) const {
     for (const auto& c : constructors) {
         if (c.params.size() == arg_count) return &c;
@@ -52,6 +61,7 @@ int TypeRegistry::scalarByteSize(const SemType& t) const {
     if (t.is_pointer) return 8;
     if (t.kind == BaseTypeKind::UserType) {
         const ClassLayout* cls = getType(t.user_type_name);
+        // Fall back to 8 bytes if layout is unresolved (e.g. during error recovery).
         return cls ? cls->byte_size : 8;
     }
     return 8;  // Uniform 8-byte (qword) slots for all primitives
@@ -61,6 +71,7 @@ int TypeRegistry::totalByteSize(const SemType& t) const {
     if (t.is_array_param) return 8;  // Array parameters decay to pointer
     int elem_sz = scalarByteSize(t);
     if (t.array_dims == 0) return elem_sz;
+    // Clamp non-positive dimensions to 1 to keep size computations safe on invalid ASTs.
     if (t.array_dims == 1) return elem_sz * (t.dim1 > 0 ? t.dim1 : 1);
     return elem_sz * (t.dim1 > 0 ? t.dim1 : 1) * (t.dim2 > 0 ? t.dim2 : 1);
 }
@@ -190,6 +201,8 @@ int SymbolTable::enterScope(const std::string& name) {
     return s.id;
 }
 
+// Step back to the parent scope without erasing the exited scope so the full
+// scope tree remains intact for post-analysis inspection and dumps.
 void SymbolTable::exitScope() {
     if (current_scope_id_ > 0) {
         current_scope_id_ = scopes_[static_cast<size_t>(current_scope_id_)].parent_id;
@@ -198,11 +211,13 @@ void SymbolTable::exitScope() {
 
 bool SymbolTable::declare(const Symbol& sym) {
     Scope& cur = scopes_[static_cast<size_t>(current_scope_id_)];
+    // Reject same-scope redeclarations; shadowing outer scopes is permitted.
     for (const auto& existing : cur.symbols) {
         if (existing.name == sym.name) return false;
     }
     Symbol copy = sym;
     copy.scope_id = current_scope_id_;
+    // Assign a collision-free IR identifier unless the caller pre-populated one (e.g. "this").
     if (copy.unique_ir_name.empty()) {
         if (copy.kind == SymbolKind::Function) {
             copy.unique_ir_name = copy.name;
@@ -231,6 +246,8 @@ const Symbol* SymbolTable::lookup(const std::string& name, int* found_scope_id) 
     return nullptr;
 }
 
+// Stops before scope 0 (global) so method bodies can check `this` fields
+// between local variables/parameters and global declarations.
 const Symbol* SymbolTable::lookupLocalScopesOnly(const std::string& name) const {
     int id = current_scope_id_;
     while (id > 0) {

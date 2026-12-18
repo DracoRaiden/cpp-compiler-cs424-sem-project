@@ -1,3 +1,10 @@
+// ============================================================================
+// x86_codegen.cpp — Phase 6: Native x86-64 Code Generation (Implementation)
+//
+// Lowers TAC functions, globals, and string/float literals into GAS-compatible
+// Intel-syntax x86-64 assembly adhering to the System V AMD64 ABI.
+// ============================================================================
+
 #include "codegen/x86_codegen.hpp"
 
 #include <cctype>
@@ -6,6 +13,7 @@
 
 namespace prismcc {
 
+/// Returns true if `s` is a signed decimal integer literal, optionally parsing it.
 bool X86CodeGenerator::isIntLit(const std::string& s, long long* out) const {
     if (s.empty()) return false;
     size_t i = 0;
@@ -20,6 +28,8 @@ bool X86CodeGenerator::isIntLit(const std::string& s, long long* out) const {
     return true;
 }
 
+/// Returns true if `s` is a floating-point literal (requires '.' or exponent
+/// so plain integers stay classified by isIntLit).
 bool X86CodeGenerator::isFloatLit(const std::string& s, double* out) const {
     if (s.empty()) return false;
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
@@ -33,10 +43,14 @@ bool X86CodeGenerator::isFloatLit(const std::string& s, double* out) const {
     return true;
 }
 
+/// Returns true if `s` refers to a global symbol emitted in `.bss`.
 bool X86CodeGenerator::isGlobal(const std::string& s) const {
     return globals_.count(s) > 0;
 }
 
+/// Deduplicates a double-precision literal into the `.rodata` constant pool
+/// (`.L_flt_<n>`) because SSE2 has no instruction to load a 64-bit float immediate.
+/// Integer-shaped literals used in float contexts are normalized with ".0".
 std::string X86CodeGenerator::internFloat(const std::string& lit) {
     std::string norm = lit;
     if (norm.find('.') == std::string::npos && norm.find('e') == std::string::npos &&
@@ -51,15 +65,19 @@ std::string X86CodeGenerator::internFloat(const std::string& lit) {
     return lbl;
 }
 
+/// Prefixes user-defined function symbols with `fn_` to avoid linker collisions
+/// with libc symbols (e.g., `printf`, `exit`), leaving `main` unprefixed as the entry point.
 std::string X86CodeGenerator::asmFuncName(const std::string& fn_name) const {
     if (fn_name == "main") return "main";
     return "fn_" + fn_name;
 }
 
+/// Prefixes TAC branch labels with `.L_` so GAS treats them as assembler-local symbols.
 std::string X86CodeGenerator::asmLabelName(const std::string& tac_label) const {
     return ".L_" + tac_label;
 }
 
+/// Escapes a raw string for safe emission inside a GAS `.string "..."` directive.
 std::string X86CodeGenerator::escapeGasString(const std::string& s) const {
     std::ostringstream oss;
     for (unsigned char c : s) {
@@ -81,6 +99,11 @@ std::string X86CodeGenerator::escapeGasString(const std::string& s) const {
     return oss.str();
 }
 
+/// Assigns `[rbp - offset]` stack slots (each rounded up to an 8-byte multiple)
+/// for all parameters, declared locals, and implicit TAC temporaries in `fn`.
+/// The total frame size is rounded up to a 16-byte multiple (minimum 16) so that,
+/// combined with the 8-byte return address and `push rbp`, `rsp` stays 16-byte
+/// aligned before every `call` as required by the System V AMD64 ABI.
 void X86CodeGenerator::layoutFunctionFrame(const TACFunction& fn) {
     cur_slots_.clear();
     int offset = 0;
@@ -93,6 +116,8 @@ void X86CodeGenerator::layoutFunctionFrame(const TACFunction& fn) {
         info.is_float = is_float;
         info.is_aggregate_param = is_agg_param;
         if (is_agg_param) {
+            // Reserve a separate 8-byte slot to hold the caller-supplied pointer
+            // before emitPrologueParams copies the aggregate into local storage.
             offset += 8;
             info.ptr_param_offset = offset;
         }
@@ -108,6 +133,7 @@ void X86CodeGenerator::layoutFunctionFrame(const TACFunction& fn) {
         allocSlot(l.name, l.byte_size, l.is_float, false);
     }
 
+    // Skip '@' (string-literal pool tags), literals, and globals when scanning for temps.
     auto maybeAllocVar = [&](const std::string& op, bool is_f) {
         if (op.empty() || op[0] == '@' || isIntLit(op) || isFloatLit(op) || isGlobal(op)) return;
         allocSlot(op, 8, is_f, false);
@@ -122,6 +148,7 @@ void X86CodeGenerator::layoutFunctionFrame(const TACFunction& fn) {
             maybeAllocVar(ins.src1, ins.is_float);
         }
         maybeAllocVar(ins.src2, ins.is_float);
+        // STORE_MEM holds a destination pointer in `dst` even when storing a float value.
         if (ins.op == TACOp::STORE_MEM) {
             maybeAllocVar(ins.dst, false);
         }
@@ -132,6 +159,7 @@ void X86CodeGenerator::layoutFunctionFrame(const TACFunction& fn) {
     if (cur_frame_size_ == 0) cur_frame_size_ = 16;
 }
 
+/// Loads an integer/pointer operand (immediate, RIP-relative global, or stack slot) into `reg`.
 void X86CodeGenerator::emitLoadInt(const std::string& op, const std::string& reg) {
     long long imm = 0;
     if (isIntLit(op, &imm)) {
@@ -155,6 +183,7 @@ void X86CodeGenerator::emitLoadInt(const std::string& op, const std::string& reg
     }
 }
 
+/// Stores `reg` into a RIP-relative global or the local stack slot for `op`.
 void X86CodeGenerator::emitStoreInt(const std::string& op, const std::string& reg) {
     if (isGlobal(op)) {
         text_out_ << "    mov QWORD PTR " << op << "[rip], " << reg << "\n";
@@ -166,6 +195,7 @@ void X86CodeGenerator::emitStoreInt(const std::string& op, const std::string& re
     }
 }
 
+/// Loads a double operand into `xmm`, interning numeric literals into `.rodata`.
 void X86CodeGenerator::emitLoadFloat(const std::string& op, const std::string& xmm) {
     double imm = 0.0;
     long long iimm = 0;
@@ -184,6 +214,7 @@ void X86CodeGenerator::emitLoadFloat(const std::string& op, const std::string& x
     }
 }
 
+/// Stores `xmm` (64-bit double) into a RIP-relative global or local stack slot.
 void X86CodeGenerator::emitStoreFloat(const std::string& op, const std::string& xmm) {
     if (isGlobal(op)) {
         text_out_ << "    movsd QWORD PTR " << op << "[rip], " << xmm << "\n";
@@ -195,6 +226,7 @@ void X86CodeGenerator::emitStoreFloat(const std::string& op, const std::string& 
     }
 }
 
+/// Computes the effective address of `var` (global or stack slot) into `reg`.
 void X86CodeGenerator::emitLoadAddr(const std::string& var, const std::string& reg) {
     if (isGlobal(var)) {
         text_out_ << "    lea " << reg << ", " << var << "[rip]\n";
@@ -208,6 +240,11 @@ void X86CodeGenerator::emitLoadAddr(const std::string& var, const std::string& r
     }
 }
 
+/// Spills incoming System V AMD64 arguments from `rdi..r9` (first 6 int/ptr),
+/// `xmm0..xmm7` (first 8 float), and the caller's stack area (`[rbp + 16]`+,
+/// above saved `rbp` and return address) into their assigned local slots.
+/// Aggregate value parameters are copied in a second pass after all register
+/// arguments are safely saved, avoiding clobbering `rsi` while still reading params.
 void X86CodeGenerator::emitPrologueParams(const TACFunction& fn) {
     static const char* int_regs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
     static const char* xmm_regs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
@@ -252,6 +289,15 @@ void X86CodeGenerator::emitPrologueParams(const TACFunction& fn) {
     }
 }
 
+/// Emits a System V AMD64 function call sequence for `call_ins`:
+/// 1. Partitions args into register args (`rdi..r9` for first 6 int/ptr,
+///    `xmm0..xmm7` for first 8 float) and stack-spilled overflow args.
+/// 2. Inserts 8 bytes of padding when the stack-spill count is odd so `rsp`
+///    remains 16-byte aligned across `call`, then pushes spills right-to-left.
+/// 3. Loads register args (using `xmm15` for earlier float spills to avoid
+///    clobbering `xmm0..xmm7`), sets `eax` to the number of XMM register args
+///    per the SysV variadic ABI, invokes the callee, cleans up the stack, and
+///    stores the return value from `rax` or `xmm0`.
 void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<PendingParam>& params) {
     static const char* int_regs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
     static const char* xmm_regs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
@@ -284,6 +330,7 @@ void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<P
     }
 
     int stack_bytes = static_cast<int>(stack_params.size()) * 8;
+    // Maintain 16-byte stack alignment when pushing an odd number of 8-byte spill slots.
     int align_pad = (stack_params.size() % 2 == 1) ? 8 : 0;
     if (align_pad > 0) {
         text_out_ << "    sub rsp, " << align_pad << "\n";
@@ -309,6 +356,7 @@ void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<P
 
    
 
+    // SysV ABI: `al` carries the number of vector registers used for variadic callees.
     text_out_ << "    mov eax, " << xmm_idx << "\n";
     text_out_ << "    call " << asmFuncName(call_ins.src1) << "\n";
     int total_pop = stack_bytes + align_pad;
@@ -324,6 +372,8 @@ void X86CodeGenerator::emitCallSeq(const TACInstr& call_ins, const std::vector<P
         }
     }
 }
+/// Emits the complete prologue, TAC instruction lowering, and unified epilogue
+/// for a single function `fn` into `text_out_`.
 void X86CodeGenerator::emitFunction(const TACFunction& fn) {
     layoutFunctionFrame(fn);
     cur_func_end_label_ = ".L_epilogue_" + fn.name;
@@ -419,6 +469,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
                 } else {
                     emitLoadInt(ins.src1, "rax");
                     emitLoadInt(ins.src2, "rcx");
+                    // Sign-extend rax into rdx:rax before signed 64-bit division; quotient is in rax.
                     text_out_ << "    cqo\n";
                     text_out_ << "    idiv rcx\n";
                     emitStoreInt(ins.dst, "rax");
@@ -428,6 +479,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
             case TACOp::MOD:
                 emitLoadInt(ins.src1, "rax");
                 emitLoadInt(ins.src2, "rcx");
+                // Remainder of signed rdx:rax / rcx is returned in rdx.
                 text_out_ << "    cqo\n";
                 text_out_ << "    idiv rcx\n";
                 emitStoreInt(ins.dst, "rdx");
@@ -442,6 +494,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
 
             case TACOp::NEG:
                 if (ins.is_float) {
+                    // SSE2 has no float-negate instruction; flip sign bit 63 via the 16-byte-aligned mask.
                     emitLoadFloat(ins.src1, "xmm0");
                     text_out_ << "    xorpd xmm0, XMMWORD PTR .L_fsign[rip]\n";
                     emitStoreFloat(ins.dst, "xmm0");
@@ -476,6 +529,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
                 break;
 
             case TACOp::F2I:
+                // Use truncating conversion (cvttsd2si) to match C/C++ float-to-int semantics.
                 emitLoadFloat(ins.src1, "xmm0");
                 text_out_ << "    cvttsd2si rax, xmm0\n";
                 emitStoreInt(ins.dst, "rax");
@@ -488,6 +542,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
             case TACOp::GT:
             case TACOp::GE: {
                 if (ins.is_float) {
+                    // `ucomisd` reports ordering in CF/ZF (not SF/OF), so use unsigned setb/seta flags.
                     emitLoadFloat(ins.src1, "xmm0");
                     emitLoadFloat(ins.src2, "xmm1");
                     text_out_ << "    ucomisd xmm0, xmm1\n";
@@ -505,6 +560,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
                     text_out_ << "    movzx rax, al\n";
                     emitStoreInt(ins.dst, "rax");
                 } else {
+                    // Integer `cmp` sets SF/OF, so use signed setl/setg condition codes.
                     emitLoadInt(ins.src1, "rax");
                     emitLoadInt(ins.src2, "rcx");
                     text_out_ << "    cmp rax, rcx\n";
@@ -593,6 +649,8 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
                 text_out_ << "    jmp " << cur_func_end_label_ << "\n";
                 break;
 
+            // printf/scanf are variadic: SysV ABI requires `al` to hold the count of XMM
+            // register arguments (0 for integer/pointer/string calls, 1 for PRINT_FLOAT).
             case TACOp::PRINT_INT:
                 emitLoadInt(ins.src1, "rsi");
                 text_out_ << "    lea rdi, .LC_fmt_int[rip]\n";
@@ -615,6 +673,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
                 break;
 
             case TACOp::PRINT_STR: {
+                // Strip the 4-character "@str" prefix emitted by TAC to recover the pool index.
                 std::string idx_str = ins.src1.size() > 4 ? ins.src1.substr(4) : "0";
                 text_out_ << "    lea rsi, .L_str_" << idx_str << "[rip]\n";
                 text_out_ << "    lea rdi, .LC_fmt_str[rip]\n";
@@ -645,6 +704,7 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
 
             case TACOp::READ_CHAR:
                 emitLoadInt(ins.src1, "rax");
+                // Zero the full 8-byte slot first because `scanf(" %c", ...)` writes only 1 byte.
                 text_out_ << "    mov QWORD PTR [rax], 0\n";
                 text_out_ << "    mov rsi, rax\n";
                 text_out_ << "    lea rdi, .LC_scn_chr[rip]\n";
@@ -663,6 +723,9 @@ void X86CodeGenerator::emitFunction(const TACFunction& fn) {
     text_out_ << ".size " << afn << ", .-" << afn << "\n";
 }
 
+/// Generates the full assembly translation unit for `prog`.
+/// Functions are lowered into `text_out_` first so every float literal encountered
+/// during codegen is interned before `.rodata` is serialized.
 std::string X86CodeGenerator::generate(const TACProgram& prog) {
     globals_.clear();
     float_constants_.clear();
@@ -694,6 +757,7 @@ std::string X86CodeGenerator::generate(const TACProgram& prog) {
     out << ".LC_scn_int: .string \"%lld\"\n";
     out << ".LC_scn_flt: .string \"%lf\"\n";
     out << ".LC_scn_chr: .string \" %c\"\n";
+    // 16-byte-aligned sign-bit mask for `xorpd` float negation (flips bit 63 of low double).
     out << ".align 16\n";
     out << ".L_fsign: .quad 0x8000000000000000\n";
     out << "          .quad 0x0000000000000000\n";
@@ -717,6 +781,7 @@ std::string X86CodeGenerator::generate(const TACProgram& prog) {
 
     out << "\n.section .text\n";
     out << text_out_.str();
+    // Mark the stack non-executable for ELF linkers (suppresses GNU ld executable-stack warning).
     out << "\n.section .note.GNU-stack,\"\",@progbits\n";
     return out.str();
 }

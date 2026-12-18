@@ -1,3 +1,5 @@
+// Definitions of shared lexer globals and text/JSON token serializers.
+
 #include "lexer/token.hpp"
 #include "common/json_writer.hpp"
 
@@ -13,6 +15,7 @@ int g_col = 1;
 int g_tok_line = 1;
 int g_tok_col = 1;
 
+// Resets all shared scanner state before compiling a new source file.
 void resetLexerState(DiagnosticEngine* diag) {
     g_tokens.clear();
     g_registered_types.clear();
@@ -23,6 +26,8 @@ void resetLexerState(DiagnosticEngine* diag) {
     g_tok_col = 1;
 }
 
+// Prints tokens in an aligned table; appends (val=...) when a decoded literal
+// differs from the raw lexeme (e.g., escaped strings or boolean keywords).
 void printTokensText(std::ostream& os, const std::vector<Token>& tokens) {
     os << "=== LEXICAL TOKENS (" << tokens.size() << " total) ===\n";
     for (const auto& t : tokens) {
@@ -35,6 +40,7 @@ void printTokensText(std::ostream& os, const std::vector<Token>& tokens) {
     }
 }
 
+// Serializes the recorded token stream as a JSON array via JsonWriter.
 std::string tokensToJson(const std::vector<Token>& tokens) {
     JsonWriter jw;
     jw.beginArray();

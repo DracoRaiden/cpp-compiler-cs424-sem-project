@@ -1,3 +1,12 @@
+/**
+ * @file ir_generator.cpp
+ * @brief Implementation of Phase 4 (AST-to-TAC IR Generation) for PrismCC++.
+ *
+ * Translates semantically analyzed AST nodes into flat TAC quadruples, handling
+ * global runtime initialization, OOP method lowering with an implicit `this`
+ * parameter, short-circuit booleans, loop control stacks, row-major array
+ * addressing, explicit int-to-float widening, and aggregate object copies.
+ */
 #include "ir/ir_generator.hpp"
 
 #include <cmath>
@@ -32,10 +41,12 @@ std::string IRGenerator::internString(const std::string& s) {
 }
 
 std::string IRGenerator::formatFloatLit(double v) const {
+    // Clamp non-finite values to 0.0 to avoid emitting invalid assembly constants.
     if (std::isnan(v) || std::isinf(v)) return "0.0";
     std::ostringstream oss;
     oss << std::setprecision(15) << v;
     std::string s = oss.str();
+    // Ensure whole-number doubles keep ".0" so codegen treats them as float literals.
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
         s.find('E') == std::string::npos) {
         s += ".0";
@@ -87,7 +98,7 @@ TACProgram IRGenerator::generate(const Program& prog) {
         cur_func_ = nullptr;
     }
 
-    // 2. Lower class constructors & methods
+    // 2. Lower class constructors & methods (parameter 0 is always the hidden `this` pointer)
     for (const auto& d : prog.decls) {
         if (d.kind == TopLevelKind::Class && d.class_decl) {
             const ClassDecl& cls = *d.class_decl;
@@ -115,6 +126,7 @@ TACProgram IRGenerator::generate(const Program& prog) {
                 cur_func_ = &tac_.functions.back();
                 if (m->body) emitBlock(*m->body);
 
+                // Guarantee every method/constructor ends with a RETURN for fall-through void paths.
                 if (cur_func_->instrs.empty() || cur_func_->instrs.back().op != TACOp::RETURN) {
                     TACInstr ret;
                     ret.op = TACOp::RETURN;
@@ -145,6 +157,7 @@ TACProgram IRGenerator::generate(const Program& prog) {
             tac_.functions.push_back(std::move(fn));
             cur_func_ = &tac_.functions.back();
 
+            // Invoke synthesized __global_init before any user code in main runs.
             if (f.name == "main" && has_global_init) {
                 TACInstr init_call;
                 init_call.op = TACOp::CALL;
@@ -156,6 +169,7 @@ TACProgram IRGenerator::generate(const Program& prog) {
 
             if (f.body) emitBlock(*f.body);
 
+            // Guarantee a trailing RETURN; C++ implicitly returns 0 from main().
             if (cur_func_->instrs.empty() || cur_func_->instrs.back().op != TACOp::RETURN) {
                 TACInstr ret;
                 ret.op = TACOp::RETURN;
@@ -295,6 +309,7 @@ void IRGenerator::emitStmt(const Stmt& stmt) {
         lb.dst = l_body;
         emit(lb);
 
+        // `continue` jumps to the condition check (not the body) so the loop test still executes.
         break_labels_.push_back(l_end);
         continue_labels_.push_back(l_cond);
         emitStmt(*s->body);
@@ -341,6 +356,7 @@ void IRGenerator::emitStmt(const Stmt& stmt) {
             emit(jf);
         }
 
+        // `continue` jumps to the update step before re-checking the loop condition.
         break_labels_.push_back(l_end);
         continue_labels_.push_back(l_upd);
         emitStmt(*s->body);
@@ -369,6 +385,7 @@ void IRGenerator::emitStmt(const Stmt& stmt) {
         if (s->expr) {
             std::string v = emitExpr(*s->expr);
             if (s->widen_to_float) {
+                // Convert integer return expression to f64 to match the function's return type.
                 std::string fv = newTemp(true);
                 TACInstr cv;
                 cv.op = TACOp::I2F;
@@ -456,6 +473,7 @@ std::string IRGenerator::emitExprWithWiden(const Expr& expr) {
 
 std::string IRGenerator::emitArrayBaseAddr(const Expr& expr) {
     if (auto* id = dynamic_cast<const IdExpr*>(&expr)) {
+        // Array parameters already hold the decayed pointer value rather than the storage itself.
         if (id->is_array_param) {
             return id->ir_name;
         }
@@ -497,6 +515,7 @@ std::string IRGenerator::emitLValueAddr(const Expr& expr) {
     }
 
     if (auto* idx = dynamic_cast<const IndexExpr*>(&expr)) {
+        // Row-major addressing: addr = base + index * element_stride (for 2D rows, stride is row width in bytes).
         std::string base = emitArrayBaseAddr(*idx->base);
         std::string index_val = emitExpr(*idx->index);
         std::string off = newTemp(false);
@@ -536,6 +555,7 @@ std::string IRGenerator::emitLValueAddr(const Expr& expr) {
 }
 
 void IRGenerator::emitObjectCopy(const std::string& dst_addr, const std::string& src_addr, int byte_size) {
+    // All struct/class fields are 8-byte aligned slots, so copy as unrolled 8-byte qwords.
     for (int off = 0; off < byte_size; off += 8) {
         std::string s_ptr = src_addr;
         std::string d_ptr = dst_addr;
@@ -582,6 +602,8 @@ std::string IRGenerator::emitCallCommon(const std::string& callee,
         std::string val;
         bool is_float = false;
     };
+    // Evaluate every argument into a temporary *before* emitting any PARAM so that
+    // nested calls (e.g., f(g(1), h(2))) cannot interleave their PARAM sequences.
     std::vector<PreparedArg> prepared;
 
     if (!this_ptr.empty()) {
@@ -591,6 +613,7 @@ std::string IRGenerator::emitCallCommon(const std::string& callee,
     for (size_t i = 0; i < args.size(); ++i) {
         bool is_agg = (i < arg_agg.size() && arg_agg[i]);
         if (is_agg) {
+            // Struct/class arguments are passed by address (matching is_aggregate_param).
             prepared.push_back({emitLValueAddr(*args[i]), false});
         } else if (args[i]->inferred_type.isArray()) {
             prepared.push_back({emitArrayBaseAddr(*args[i]), false});
@@ -613,6 +636,7 @@ std::string IRGenerator::emitCallCommon(const std::string& callee,
         }
     }
 
+    // Emit PARAMs contiguously right before CALL so codegen sees a single argument run.
     for (const auto& pa : prepared) {
         TACInstr p;
         p.op = TACOp::PARAM;
@@ -672,6 +696,7 @@ std::string IRGenerator::emitExpr(const Expr& expr) {
     if (auto* idx = dynamic_cast<const IndexExpr*>(&expr)) {
         std::string addr = emitLValueAddr(*idx);
         if (idx->result_is_array_view) {
+            // Partial indexing of a 2D array (e.g., a[i]) yields the row's address, not a scalar load.
             return addr;
         }
         bool is_f = (idx->inferred_type.kind == BaseTypeKind::Float);
@@ -791,7 +816,7 @@ std::string IRGenerator::emitExpr(const Expr& expr) {
     }
 
     if (auto* bin = dynamic_cast<const BinaryExpr*>(&expr)) {
-        // Short-circuit && and ||
+        // Short-circuit && and ||: skip RHS when LHS already determines the 0/1 result.
         if (bin->op == BinaryOp::And) {
             std::string res = newTemp(false);
             std::string l_false = newLabel("L_and_false_");
@@ -852,6 +877,8 @@ std::string IRGenerator::emitExpr(const Expr& expr) {
         std::string l = emitExprWithWiden(*bin->lhs);
         std::string r = emitExprWithWiden(*bin->rhs);
 
+        // For float comparisons (e.g., f1 < f2), the instruction uses f64 inputs (is_float = true)
+        // while the destination temp stays integer/bool (result_is_float = false).
         bool operand_is_float = (bin->lhs->inferred_type.kind == BaseTypeKind::Float ||
                                  bin->rhs->inferred_type.kind == BaseTypeKind::Float);
         bool result_is_float = (bin->inferred_type.kind == BaseTypeKind::Float);

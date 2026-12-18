@@ -1,3 +1,11 @@
+/**
+ * @file tac.hpp
+ * @brief Three-Address Code (TAC) data structures for Phase 4 of PrismCC++.
+ *
+ * Defines the quadruple-based IR representation emitted by IRGenerator and
+ * consumed by downstream optimization and x86-64 code generation passes, along
+ * with human-readable text and JSON serializers.
+ */
 #pragma once
 
 #include "common/json_writer.hpp"
@@ -8,34 +16,44 @@
 
 namespace prismcc {
 
+/// Opcodes for PrismCC++ Three-Address Code instructions, grouped by category.
 enum class TACOp {
+    // Data movement
     ASSIGN,
+    // Binary arithmetic & shift (integer by default; f64 when TACInstr::is_float is set)
     ADD,
     SUB,
     MUL,
     DIV,
     MOD,
     SHL,
+    // Unary operations
     NEG,
     NOT,
+    // Explicit numeric conversions (int64 <-> IEEE-754 double)
     I2F,
     F2I,
+    // Relational & equality comparisons (yield 0 or 1 in dst)
     EQ,
     NEQ,
     LT,
     LE,
     GT,
     GE,
+    // Control flow
     LABEL,
     GOTO,
     IF_FALSE,
     IF_TRUE,
+    // Addressing & indirect memory access (used for arrays, members, and cin targets)
     ADDR_OF,
     LOAD_MEM,
     STORE_MEM,
+    // Function call protocol
     PARAM,
     CALL,
     RETURN,
+    // Built-in console I/O primitives
     PRINT_INT,
     PRINT_FLOAT,
     PRINT_CHAR,
@@ -44,9 +62,11 @@ enum class TACOp {
     READ_INT,
     READ_FLOAT,
     READ_CHAR,
+    // Placeholder instruction
     NOP
 };
 
+/// Returns the canonical uppercase mnemonic for a TAC opcode (used in JSON/debug output).
 inline std::string tacOpName(TACOp op) {
     switch (op) {
         case TACOp::ASSIGN:      return "ASSIGN";
@@ -89,6 +109,7 @@ inline std::string tacOpName(TACOp op) {
     return "NOP";
 }
 
+/// Returns the infix operator symbol for binary TAC opcodes, or "?" if non-binary.
 inline std::string tacBinSym(TACOp op) {
     switch (op) {
         case TACOp::ADD: return "+";
@@ -107,15 +128,26 @@ inline std::string tacBinSym(TACOp op) {
     }
 }
 
+/**
+ * @brief A single TAC instruction encoded in quadruple form: (op, dst, src1, src2).
+ *
+ * Operand strings hold variable/temporary names, numeric literals, label names,
+ * or interned string IDs ("@strN"). Field roles vary slightly by opcode:
+ * - LABEL / GOTO / IF_*: dst holds the target label; IF_* tests src1.
+ * - STORE_MEM: dst holds the destination address; src1 holds the value to write.
+ * - CALL: dst holds the return temp (empty for void); src1 is the callee name;
+ *         arg_count records the number of preceding PARAM instructions.
+ */
 struct TACInstr {
     TACOp op = TACOp::NOP;
     std::string dst;
     std::string src1;
     std::string src2;
-    bool is_float = false;
-    int arg_count = 0;
-    std::string comment;
+    bool is_float = false;  ///< Selects f64 (SSE/XMM) semantics for operands/result.
+    int arg_count = 0;      ///< Number of arguments passed (used only by CALL).
+    std::string comment;    ///< Optional annotation appended during text formatting.
 
+    /// Formats this quadruple as a readable TAC line (without trailing comment or newline).
     std::string toString() const {
         std::ostringstream oss;
         switch (op) {
@@ -169,19 +201,22 @@ struct TACInstr {
     }
 };
 
+/// Metadata for a function parameter, local variable, or compiler-generated temporary.
 struct TACVarInfo {
     std::string name;
     bool is_float = false;
     int byte_size = 8;
-    bool is_aggregate_param = false;
+    bool is_aggregate_param = false;  ///< True for struct/class params passed by hidden pointer.
 };
 
+/// Metadata for a statically allocated global variable (zero-initialized unless set in __global_init).
 struct TACGlobalInfo {
     std::string name;
     bool is_float = false;
     int byte_size = 8;
 };
 
+/// Lowered representation of a single function, class method, constructor, or __global_init.
 struct TACFunction {
     std::string name;
     bool return_is_float = false;
@@ -189,12 +224,14 @@ struct TACFunction {
     std::vector<TACVarInfo> locals;
     std::vector<TACInstr> instrs;
 
+    /// Returns true if @p v is already registered as a parameter or local/temp in this function.
     bool hasVar(const std::string& v) const {
         for (const auto& p : params) if (p.name == v) return true;
         for (const auto& l : locals) if (l.name == v) return true;
         return false;
     }
 
+    /// Registers a local variable or temporary once so stack frame layout has no duplicate slots.
     void ensureLocal(const std::string& v, bool is_float = false, int byte_size = 8) {
         if (v.empty() || hasVar(v)) return;
         TACVarInfo info;
@@ -205,17 +242,20 @@ struct TACFunction {
     }
 };
 
+/// Top-level container for a complete TAC translation unit.
 struct TACProgram {
-    std::vector<std::string> string_literals;
+    std::vector<std::string> string_literals;  ///< Deduplicated pool referenced as "@str0", "@str1", ...
     std::vector<TACGlobalInfo> globals;
     std::vector<TACFunction> functions;
 
+    /// Returns the sum of instructions across all functions (used for pipeline stats).
     size_t totalInstructions() const {
         size_t total = 0;
         for (const auto& f : functions) total += f.instrs.size();
         return total;
     }
 
+    /// Serializes the entire TAC program into an indented, human-readable listing.
     std::string toText(const std::string& title = "THREE-ADDRESS CODE (TAC)") const {
         std::ostringstream oss;
         oss << "=== " << title << " ===\n";
@@ -255,6 +295,7 @@ struct TACProgram {
         return oss.str();
     }
 
+    /// Serializes the TAC program to JSON for the compiler's structured output / UI visualizer.
     std::string toJson() const {
         JsonWriter jw;
         jw.beginObject();

@@ -1,9 +1,28 @@
+/* =============================================================================
+ * parser.y — Bison LALR(1) grammar and AST builder for PrismCC++ (Phase 2).
+ *
+ * Designed for 0 shift/reduce and 0 reduce/reduce conflicts via:
+ *   - Lexer feedback (`g_registered_types`) that classifies declared class/struct
+ *     names as `TOK_TYPE_NAME` instead of `TOK_ID` (resolving C++'s typedef-name
+ *     ambiguity and distinguishing constructors from member calls).
+ *   - Explicit `LOWER_THAN_ELSE` vs `TOK_ELSE` precedence for dangling `else`.
+ *   - Non-empty `arg_list` on global constructor-style `global_var_decl` so it
+ *     cannot collide with zero-parameter `func_decl` at the `')'` lookahead.
+ *   - Stratified (layered) expression non-terminals encoding C++ precedence.
+ *
+ * The completed AST root is stored in `prismcc::g_ast_root`.
+ * ============================================================================= */
+
+/* Placed into the generated parser header so `%union` can reference `MemberItem`. */
 %code requires {
 #include "parser/ast.hpp"
 #include <string>
 #include <vector>
 
 namespace prismcc {
+/// Temporary tagged wrapper held in `class_body` while parsing a class/struct,
+/// allowing interleaved `public:`/`private:` labels and member declarations to
+/// be resolved sequentially once the closing `}` is reduced.
 struct MemberItem {
     bool is_access_spec = false;
     AccessSpec access = AccessSpec::Public;
@@ -27,11 +46,13 @@ extern char* yytext;
 void yyerror(const char* msg);
 
 namespace prismcc {
+/// Owning pointer to the root AST node produced by `yyparse()`; consumed by Phase 3+.
 std::unique_ptr<Program> g_ast_root;
 }
 
 using namespace prismcc;
 
+/// Transfers a heap-allocated lexer string (from `%union.sval`) by value and frees it.
 static std::string takeStr(std::string* s) {
     if (!s) return "";
     std::string out = *s;
@@ -39,11 +60,13 @@ static std::string takeStr(std::string* s) {
     return out;
 }
 
+/// Wraps a raw AST pointer stored in Bison's POD-friendly `%union` into `unique_ptr`.
 template <typename T>
 static std::unique_ptr<T> wrap(T* p) {
     return std::unique_ptr<T>(p);
 }
 
+/// Stamps `n` with the lexer's current token coordinates (`g_tok_line`, `g_tok_col`).
 static void attachLoc(ASTNode* n) {
     if (n) {
         n->line = prismcc::g_tok_line;
@@ -52,6 +75,8 @@ static void attachLoc(ASTNode* n) {
 }
 %}
 
+/* Raw pointers are used because Bison's `%union` requires trivially copyable types;
+   semantic actions transfer ownership into `std::unique_ptr` via `wrap()` / `takeStr()`. */
 %union {
     long long ival;
     double fval;
@@ -93,9 +118,15 @@ static void attachLoc(ASTNode* n) {
 %token <cval> TOK_CHAR_LIT
 %token <sval> TOK_STR_LIT TOK_ID TOK_TYPE_NAME
 
+/* Dangling-else resolution: `TOK_ELSE` has higher precedence than the dummy
+   `LOWER_THAN_ELSE` tag on `if (e) s`, forcing Bison to shift `else` and bind
+   it to the innermost unmatched `if` without reporting a shift/reduce conflict. */
 %nonassoc LOWER_THAN_ELSE
 %nonassoc TOK_ELSE
 
+/* Operator precedence & associativity (lowest to highest).
+   Main expression precedence is also encoded structurally via layered rules in
+   Section 5; these declarations disambiguate unary prefixes and `%prec` tags. */
 %right '=' TOK_ADD_ASSIGN TOK_SUB_ASSIGN TOK_MUL_ASSIGN TOK_DIV_ASSIGN
 %left TOK_OR
 %left TOK_AND
@@ -194,6 +225,11 @@ top_level_decl
     ;
 
 /* ==================== 2. CLASSES & STRUCTS ==================== */
+/* The mid-rule action registers the class/struct name in `g_registered_types`
+   *before* shifting `'{'` so the lexer's 1-token lookahead inside `class_body`
+   immediately emits `TOK_TYPE_NAME` for constructors and self-references.
+   Because Bison counts a mid-rule action as symbol $3, `'{'` is $4 and
+   `class_body` shifts to $5. */
 class_decl
     : TOK_CLASS TOK_ID { prismcc::g_registered_types.insert(*$2); } '{' class_body '}' ';'
         {
@@ -201,6 +237,7 @@ class_decl
             c->is_struct = false;
             c->name = takeStr($2);
             attachLoc(c);
+            /* `class` members default to private until an explicit access specifier appears. */
             AccessSpec cur = AccessSpec::Private;
             for (MemberItem* item : *$5) {
                 if (item->is_access_spec) {
@@ -219,6 +256,8 @@ class_decl
         }
     ;
 
+/* Same pre-'{' registration as `class_decl` (mid-rule is $3, `class_body` is $5),
+   except `struct` members default to public. */
 struct_decl
     : TOK_STRUCT TOK_ID { prismcc::g_registered_types.insert(*$2); } '{' class_body '}' ';'
         {
@@ -277,6 +316,8 @@ class_item
         }
     ;
 
+/* Constructors are recognized by `TOK_TYPE_NAME` (registered via the mid-rule action
+   on the enclosing class/struct), avoiding conflict with `type_spec TOK_ID (...)`. */
 member_decl
     : TOK_TYPE_NAME '(' param_list_opt ')' block
         {
@@ -442,8 +483,9 @@ param
         }
     ;
 
-/* Global variable declarations keep non-empty arg_list for constructor form
-   so func_decl (which allows empty param_list_opt) has zero LALR(1) conflicts. */
+/* Global variable declarations keep non-empty `arg_list` for the constructor form
+   so `func_decl` (which allows empty `param_list_opt`) has zero LALR(1) conflicts
+   when looking ahead at `')'` after `T name(`. (Use `T name;` for default-init.) */
 global_var_decl
     : type_spec TOK_ID ';'
         {
@@ -510,6 +552,9 @@ local_var_decl
         }
     ;
 
+/* Factored without a trailing `';'` so both `local_var_decl` and `for`-loop
+   initializers share the same productions. Empty `arg_list_opt` is safe here
+   because nested function definitions are disallowed inside blocks. */
 var_decl_core
     : type_spec TOK_ID
         {
@@ -623,6 +668,7 @@ expr_stmt
         }
     ;
 
+/* `%prec LOWER_THAN_ELSE` makes Bison prefer shifting `TOK_ELSE` when present. */
 if_stmt
     : TOK_IF '(' expr ')' stmt %prec LOWER_THAN_ELSE
         {
@@ -810,6 +856,12 @@ cin_chain
     ;
 
 /* ==================== 5. EXPRESSIONS ==================== */
+/* Layered expression hierarchy (lowest to highest precedence):
+     assign (right-assoc) -> logical_or -> logical_and -> equality ->
+     relational -> additive -> multiplicative -> unary (right-assoc) ->
+     postfix (left-assoc) -> primary.
+   Left-recursive binary rules enforce left-to-right associativity; `assign_expr`
+   restricts its LHS to `unary_expr` (lvalue check is finalized in Phase 3). */
 expr
     : assign_expr { $$ = $1; }
     ;
@@ -1131,6 +1183,8 @@ arg_list
 
 %%
 
+/// Bison error callback: forwards syntax errors with the offending token and
+/// lexer coordinates to the shared Phase 2 diagnostic engine.
 void yyerror(const char* msg) {
     if (prismcc::g_diag) {
         std::string tok = (yytext && yytext[0]) ? std::string(" near '") + yytext + "'" : " at end of input";

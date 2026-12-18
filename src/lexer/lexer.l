@@ -1,3 +1,10 @@
+/*
+ * PrismCC++ Flex lexer specification (Phase 1 — Lexical Analysis).
+ * Scans a C++ subset into Bison tokens, tracks 1-based line/column positions
+ * via YY_USER_ACTION, logs tokens in g_tokens, disambiguates user-defined type
+ * names via g_registered_types, and performs non-fatal lexical error recovery.
+ */
+
 %option noyywrap nounput noinput
 
 %{
@@ -7,6 +14,8 @@
 #include <cstdlib>
 #include <string>
 
+// Snapshots the current cursor as the token's start position (g_tok_line,
+// g_tok_col), then advances (g_line, g_col) across every matched character.
 static void updateLoc(const char* text, int len) {
     prismcc::g_tok_line = prismcc::g_line;
     prismcc::g_tok_col = prismcc::g_col;
@@ -20,6 +29,7 @@ static void updateLoc(const char* text, int len) {
     }
 }
 
+// Appends a matched token to g_tokens at its recorded start position.
 static void recordTok(const std::string& type, const std::string& lexeme, const std::string& lit = "") {
     prismcc::Token t;
     t.type = type;
@@ -30,6 +40,7 @@ static void recordTok(const std::string& type, const std::string& lexeme, const 
     prismcc::g_tokens.push_back(t);
 }
 
+// Translates a single backslash-escape specifier into its character value.
 static char decodeEscape(char c) {
     switch (c) {
         case 'n':  return '\n';
@@ -43,6 +54,7 @@ static char decodeEscape(char c) {
     }
 }
 
+// Strips enclosing double quotes and decodes escape sequences.
 static std::string parseStringLiteral(const char* raw, int len) {
     std::string out;
     for (int i = 1; i < len - 1; ++i) {
@@ -55,6 +67,7 @@ static std::string parseStringLiteral(const char* raw, int len) {
     return out;
 }
 
+// Strips enclosing single quotes and returns the decoded character value.
 static char parseCharLiteral(const char* raw, int len) {
     if (len >= 4 && raw[1] == '\\') {
         return decodeEscape(raw[2]);
@@ -65,9 +78,12 @@ static char parseCharLiteral(const char* raw, int len) {
     return '\0';
 }
 
+// Invoked automatically by Flex before every matched rule's action so cursor
+// positions stay accurate even for skipped whitespace, comments, and errors.
 #define YY_USER_ACTION updateLoc(yytext, yyleng);
 %}
 
+/* Exclusive start condition suppressing normal rules inside block comments. */
 %x BLOCK_COMMENT
 
 DIGIT       [0-9]
@@ -77,10 +93,12 @@ EXP         ([eE][+-]?{DIGIT}+)
 
 %%
 
+    /* Whitespace and single-line comments */
 [ \t\r\n]+              { /* whitespace tracked by YY_USER_ACTION */ }
 
 "//".*                  { /* single-line comment */ }
 
+    /* Block comments: exclusive state ignores all INITIAL rules until close or EOF */
 "/*"                    { BEGIN(BLOCK_COMMENT); }
 <BLOCK_COMMENT>"*/"     { BEGIN(INITIAL); }
 <BLOCK_COMMENT>\n       { /* line tracked by YY_USER_ACTION */ }
@@ -92,10 +110,12 @@ EXP         ([eE][+-]?{DIGIT}+)
                                     prismcc::g_tok_line, prismcc::g_tok_col,
                                     "Unterminated block comment '/*'");
                             }
+                            /* Reset to INITIAL so any subsequent scan starts cleanly */
                             BEGIN(INITIAL);
                             return 0;
                         }
 
+    /* Keywords and built-in I/O tokens (must precede the identifier rule) */
 "int"                   { recordTok("TOK_INT", yytext); return TOK_INT; }
 "float"                 { recordTok("TOK_FLOAT", yytext); return TOK_FLOAT; }
 "bool"                  { recordTok("TOK_BOOL", yytext); return TOK_BOOL; }
@@ -120,6 +140,7 @@ EXP         ([eE][+-]?{DIGIT}+)
 "cin"                   { recordTok("TOK_CIN", yytext); return TOK_CIN; }
 "endl"                  { recordTok("TOK_ENDL", yytext); return TOK_ENDL; }
 
+    /* Numeric, character, and string literals */
 ({DIGIT}+"."{DIGIT}*{EXP}?|"."{DIGIT}+{EXP}?|{DIGIT}+{EXP}) {
                             yylval.fval = std::strtod(yytext, nullptr);
                             recordTok("TOK_FLOAT_LIT", yytext, yytext);
@@ -145,6 +166,7 @@ EXP         ([eE][+-]?{DIGIT}+)
                             return TOK_STR_LIT;
                         }
 
+    /* Non-fatal recovery: report unterminated string and resume at newline/EOF */
 \"([^\"\\\n]|\\.)*      {
                             if (prismcc::g_diag) {
                                 prismcc::g_diag->reportError(
@@ -154,6 +176,7 @@ EXP         ([eE][+-]?{DIGIT}+)
                             }
                         }
 
+    /* Identifiers & lexer hack: emit TOK_TYPE_NAME for parser-registered types */
 {ID_START}{ID_CHAR}*    {
                             yylval.sval = new std::string(yytext);
                             if (prismcc::g_registered_types.count(yytext) > 0) {
@@ -164,6 +187,7 @@ EXP         ([eE][+-]?{DIGIT}+)
                             return TOK_ID;
                         }
 
+    /* Multi-character operators (Flex resolves overlaps via longest match) */
 "=="                    { recordTok("TOK_EQ", yytext); return TOK_EQ; }
 "!="                    { recordTok("TOK_NEQ", yytext); return TOK_NEQ; }
 "<="                    { recordTok("TOK_LE", yytext); return TOK_LE; }
@@ -179,6 +203,7 @@ EXP         ([eE][+-]?{DIGIT}+)
 "<<"                    { recordTok("TOK_SHL", yytext); return TOK_SHL; }
 ">>"                    { recordTok("TOK_SHR", yytext); return TOK_SHR; }
 
+    /* Single-character operators and punctuation */
 "+"                     { recordTok("OP_PLUS", yytext); return '+'; }
 "-"                     { recordTok("OP_MINUS", yytext); return '-'; }
 "*"                     { recordTok("OP_MUL", yytext); return '*'; }
@@ -199,6 +224,7 @@ EXP         ([eE][+-]?{DIGIT}+)
 "["                     { recordTok("PUNCT_LBRACK", yytext); return '['; }
 "]"                     { recordTok("PUNCT_RBRACK", yytext); return ']'; }
 
+    /* Non-fatal recovery: report unrecognized character and continue scanning */
 .                       {
                             if (prismcc::g_diag) {
                                 prismcc::g_diag->reportError(

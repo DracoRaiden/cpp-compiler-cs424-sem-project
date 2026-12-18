@@ -1,3 +1,13 @@
+// =============================================================================
+// ast.hpp — Abstract Syntax Tree definitions for PrismCC++ (Phase 2).
+//
+// Defines the node hierarchy built by the Bison parser (`parser.y`) and shared
+// across downstream phases:
+//   - Syntactic fields are populated during Phase 2 (Syntax Analysis).
+//   - Semantic annotation fields (resolved `SemType`, IR names, layout offsets,
+//     mangled callees, widening flags) are populated in place by Phase 3
+//     (Semantic Analysis) and consumed by Phase 4/5 (IR & Codegen).
+// =============================================================================
 #pragma once
 
 #include <memory>
@@ -6,11 +16,13 @@
 
 namespace prismcc {
 
+/// Member visibility inside a `class` (default Private) or `struct` (default Public).
 enum class AccessSpec {
     Public,
     Private
 };
 
+/// Underlying scalar/special category of a resolved semantic type (`SemType`).
 enum class BaseTypeKind {
     Int,
     Float,
@@ -20,9 +32,15 @@ enum class BaseTypeKind {
     UserType,
     Pointer,
     StringLit,
-    Error
+    Error      ///< Sentinel used to suppress cascading diagnostics after a type error.
 };
 
+/// Resolved semantic type computed in Phase 3 (Semantic Analysis).
+///
+/// Unlike `TypeRef` (which holds raw parsed syntax such as the textual base name
+/// and source location), `SemType` classifies the base kind, normalizes array
+/// dimensions and pointer flags, and provides equality/predicate helpers for
+/// type checking and IR lowering. Defaults to `Error` until Phase 3 resolves it.
 struct SemType {
     BaseTypeKind kind = BaseTypeKind::Error;
     std::string user_type_name;
@@ -47,12 +65,14 @@ struct SemType {
     bool isFloatScalar() const { return isScalar() && kind == BaseTypeKind::Float; }
     bool isUserObjectScalar() const { return isScalar() && kind == BaseTypeKind::UserType; }
 
+    /// Exact structural comparison (including `is_array_param` and dimensions).
     bool equals(const SemType& o) const {
         return kind == o.kind && user_type_name == o.user_type_name &&
                array_dims == o.array_dims && dim1 == o.dim1 && dim2 == o.dim2 &&
                is_array_param == o.is_array_param && is_pointer == o.is_pointer;
     }
 
+    /// Formats the resolved type in C++-like notation for diagnostics and AST dumps.
     std::string toString() const {
         std::string base;
         switch (kind) {
@@ -66,6 +86,7 @@ struct SemType {
             case BaseTypeKind::StringLit: base = "string_lit"; break;
             case BaseTypeKind::Error:     base = "<error>"; break;
         }
+        // Avoid duplicating '*' when `kind` already appended it above.
         if (is_pointer && kind != BaseTypeKind::Pointer) base += "*";
         if (array_dims >= 1) {
             if (is_array_param) base += "[]";
@@ -77,6 +98,7 @@ struct SemType {
         return base;
     }
 
+    // Convenience factories for common canonical `SemType` instances.
     static SemType makeInt() { SemType t; t.kind = BaseTypeKind::Int; return t; }
     static SemType makeFloat() { SemType t; t.kind = BaseTypeKind::Float; return t; }
     static SemType makeBool() { SemType t; t.kind = BaseTypeKind::Bool; return t; }
@@ -99,6 +121,11 @@ struct SemType {
     }
 };
 
+/// Raw syntactic type reference captured directly by Phase 2 (before lookup).
+///
+/// Stores the unvalidated `base_name` (built-in keyword or `TOK_TYPE_NAME`) and
+/// parsed array extents (up to 2D). Phase 3 resolves each `TypeRef` into a
+/// `SemType` and checks whether the referenced type and bounds are valid.
 struct TypeRef {
     std::string base_name;
     int array_dims = 0;
@@ -108,6 +135,7 @@ struct TypeRef {
     int line = 1;
     int col = 1;
 
+    /// Formats the syntactic type spelling for AST printer labels.
     std::string toString() const {
         std::string s = base_name;
         if (array_dims >= 1) {
@@ -120,21 +148,25 @@ struct TypeRef {
     }
 };
 
+/// Polymorphic base for all AST nodes, recording 1-based source coordinates.
 struct ASTNode {
     int line = 1;
     int col = 1;
     virtual ~ASTNode() = default;
 };
 
+/// Base for all expression nodes; carries Phase 3 type and implicit-cast annotations.
 struct Expr : public ASTNode {
-    SemType inferred_type;
+    SemType inferred_type;       // Filled by Phase 3 (Error until checked)
     bool widen_to_float = false; // Set by semantic pass when int should widen to float
 };
 
+/// Base for all statement nodes.
 struct Stmt : public ASTNode {};
 
 // ==================== EXPRESSIONS ====================
 
+/// Literal expressions (integer, floating-point, character, string, boolean).
 struct IntLitExpr : public Expr {
     long long value = 0;
 };
@@ -155,6 +187,7 @@ struct BoolLitExpr : public Expr {
     bool value = false;
 };
 
+/// Identifier reference (local, global, or implicit `this->member` resolved in Phase 3).
 struct IdExpr : public Expr {
     std::string name;
     // Semantic annotations:
@@ -165,6 +198,7 @@ struct IdExpr : public Expr {
     bool is_array_param = false;
 };
 
+/// Unary operator kinds (prefix/postfix inc/dec are distinguished explicitly).
 enum class UnaryOp {
     Neg,
     Not,
@@ -174,23 +208,27 @@ enum class UnaryOp {
     PostDec
 };
 
+/// Unary prefix or postfix expression (e.g. `-x`, `!x`, `++x`, `x--`).
 struct UnaryExpr : public Expr {
     UnaryOp op = UnaryOp::Neg;
     std::unique_ptr<Expr> operand;
 };
 
+/// Binary arithmetic, relational, equality, and short-circuit logical operators.
 enum class BinaryOp {
     Add, Sub, Mul, Div, Mod,
     Eq, Neq, Lt, Le, Gt, Ge,
     And, Or
 };
 
+/// Binary infix expression.
 struct BinaryExpr : public Expr {
     BinaryOp op = BinaryOp::Add;
     std::unique_ptr<Expr> lhs;
     std::unique_ptr<Expr> rhs;
 };
 
+/// Simple and compound assignment operators.
 enum class AssignOp {
     Assign,
     AddAssign,
@@ -199,6 +237,7 @@ enum class AssignOp {
     DivAssign
 };
 
+/// Assignment expression; Phase 3 validates that `lhs` is a modifiable lvalue.
 struct AssignExpr : public Expr {
     AssignOp op = AssignOp::Assign;
     std::unique_ptr<Expr> lhs;
@@ -206,6 +245,7 @@ struct AssignExpr : public Expr {
     int copy_byte_size = 8; // For struct/class value assignment
 };
 
+/// Array subscript expression `base[index]` (nested for 2D arrays).
 struct IndexExpr : public Expr {
     std::unique_ptr<Expr> base;
     std::unique_ptr<Expr> index;
@@ -214,6 +254,7 @@ struct IndexExpr : public Expr {
     bool result_is_array_view = false; // true when indexing 1st dim of 2D array
 };
 
+/// Field access expression `base.member_name`.
 struct MemberExpr : public Expr {
     std::unique_ptr<Expr> base;
     std::string member_name;
@@ -222,6 +263,8 @@ struct MemberExpr : public Expr {
     int member_offset = 0;
 };
 
+/// Free-function or implicit `this->method` call `callee(args...)`.
+/// Phase 3 populates `mangled_callee`, `is_this_method`, and per-argument conversion flags.
 struct CallExpr : public Expr {
     std::string callee;
     std::vector<std::unique_ptr<Expr>> args;
@@ -232,6 +275,7 @@ struct CallExpr : public Expr {
     std::vector<bool> arg_is_aggregate_param;
 };
 
+/// Explicit member-function call `base.method_name(args...)`.
 struct MethodCallExpr : public Expr {
     std::unique_ptr<Expr> base;
     std::string method_name;
@@ -245,10 +289,14 @@ struct MethodCallExpr : public Expr {
 
 // ==================== STATEMENTS ====================
 
+/// Brace-delimited compound statement `{ ... }` introducing a lexical scope.
 struct BlockStmt : public Stmt {
     std::vector<std::unique_ptr<Stmt>> stmts;
 };
 
+/// Variable declaration (global, local, or `for`-init), supporting optional `= init`,
+/// direct constructor-call syntax `T x(args...)`, `const`, and up to 2D arrays.
+/// Phase 3 populates the semantic annotation fields below.
 struct VarDecl : public ASTNode {
     TypeRef type;
     std::string name;
@@ -266,20 +314,24 @@ struct VarDecl : public ASTNode {
     int byte_size = 8;
 };
 
+/// Statement wrapper owning a local `VarDecl`.
 struct VarDeclStmt : public Stmt {
     std::unique_ptr<VarDecl> decl;
 };
 
+/// Expression statement `expr;` or null statement `;`.
 struct ExprStmt : public Stmt {
     std::unique_ptr<Expr> expr; // nullptr for empty ';'
 };
 
+/// Conditional `if (cond) then_branch [else else_branch]`.
 struct IfStmt : public Stmt {
     std::unique_ptr<Expr> cond;
     std::unique_ptr<Stmt> then_branch;
     std::unique_ptr<Stmt> else_branch;
 };
 
+/// Loop statements (`while`, `do-while`, and `for`).
 struct WhileStmt : public Stmt {
     std::unique_ptr<Expr> cond;
     std::unique_ptr<Stmt> body;
@@ -298,6 +350,7 @@ struct ForStmt : public Stmt {
     std::unique_ptr<Stmt> body;
 };
 
+/// `return [expr];` — `widen_to_float` is set by Phase 3 when returning `int` from `float`.
 struct ReturnStmt : public Stmt {
     std::unique_ptr<Expr> expr;
     bool widen_to_float = false;
@@ -306,21 +359,25 @@ struct ReturnStmt : public Stmt {
 struct BreakStmt : public Stmt {};
 struct ContinueStmt : public Stmt {};
 
+/// Single item in a `cout << ...` chain: either `endl` or an arbitrary expression.
 struct CoutItem {
     bool is_endl = false;
     std::unique_ptr<Expr> expr;
 };
 
+/// Stream output statement `cout << item1 << item2 ...;`.
 struct CoutStmt : public Stmt {
     std::vector<CoutItem> items;
 };
 
+/// Stream input statement `cin >> target1 >> target2 ...;`.
 struct CinStmt : public Stmt {
     std::vector<std::unique_ptr<Expr>> targets;
 };
 
 // ==================== DECLARATIONS ====================
 
+/// Function or method parameter declaration (supports unsized 1D/2D array params).
 struct ParamDecl : public ASTNode {
     TypeRef type;
     std::string name;
@@ -329,6 +386,7 @@ struct ParamDecl : public ASTNode {
     int byte_size = 8;
 };
 
+/// Top-level free-function definition.
 struct FuncDecl : public ASTNode {
     TypeRef return_type;
     std::string name;
@@ -337,6 +395,7 @@ struct FuncDecl : public ASTNode {
     SemType sem_return_type;
 };
 
+/// Data member of a `class` or `struct`; `offset` and `byte_size` are set by Phase 3.
 struct FieldDecl : public ASTNode {
     AccessSpec access = AccessSpec::Public;
     TypeRef type;
@@ -346,6 +405,7 @@ struct FieldDecl : public ASTNode {
     int byte_size = 8;
 };
 
+/// Member function or constructor of a `class` or `struct`.
 struct MethodDecl : public ASTNode {
     AccessSpec access = AccessSpec::Public;
     bool is_constructor = false;
@@ -357,6 +417,7 @@ struct MethodDecl : public ASTNode {
     std::string mangled_name;
 };
 
+/// User-defined `class` (default private) or `struct` (default public) definition.
 struct ClassDecl : public ASTNode {
     bool is_struct = false;
     std::string name;
@@ -364,12 +425,14 @@ struct ClassDecl : public ASTNode {
     std::vector<std::unique_ptr<MethodDecl>> methods;
 };
 
+/// Discriminator for a `TopLevelDecl` tagged union (`struct` shares `Class`).
 enum class TopLevelKind {
     Class,
     Func,
     GlobalVar
 };
 
+/// Single top-level translation-unit item (class/struct, function, or global variable).
 struct TopLevelDecl {
     TopLevelKind kind = TopLevelKind::Func;
     std::unique_ptr<ClassDecl> class_decl;
@@ -377,11 +440,13 @@ struct TopLevelDecl {
     std::unique_ptr<VarDecl> var_decl;
 };
 
+/// Root AST node representing an entire translation unit; stored in `g_ast_root`.
 struct Program : public ASTNode {
     std::vector<TopLevelDecl> decls;
 };
 
 // Helpers for readable names
+/// Returns the display spelling of a unary operator for diagnostics and AST printing.
 inline std::string unaryOpStr(UnaryOp op) {
     switch (op) {
         case UnaryOp::Neg:     return "-";
@@ -394,6 +459,7 @@ inline std::string unaryOpStr(UnaryOp op) {
     return "?";
 }
 
+/// Returns the display spelling of a binary operator for diagnostics and AST printing.
 inline std::string binaryOpStr(BinaryOp op) {
     switch (op) {
         case BinaryOp::Add: return "+";
@@ -413,6 +479,7 @@ inline std::string binaryOpStr(BinaryOp op) {
     return "?";
 }
 
+/// Returns the display spelling of an assignment operator for diagnostics and AST printing.
 inline std::string assignOpStr(AssignOp op) {
     switch (op) {
         case AssignOp::Assign:    return "=";

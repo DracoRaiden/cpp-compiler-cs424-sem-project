@@ -1,3 +1,5 @@
+// Implementation of DiagnosticEngine and diagnostic enum formatters.
+
 #include "common/diagnostics.hpp"
 #include "common/json_writer.hpp"
 
@@ -22,6 +24,8 @@ std::string phaseToString(DiagPhase phase) {
     return "Unknown";
 }
 
+// Splits source into 0-indexed lines, normalizing CRLF endings and keeping a
+// trailing empty line when source ends with '\n' for EOF-located diagnostics.
 void DiagnosticEngine::setSource(const std::string& filename, const std::string& source) {
     filename_ = filename.empty() ? "<input>" : filename;
     lines_.clear();
@@ -55,6 +59,7 @@ std::string DiagnosticEngine::formatCaretSnippet(int line, int col) const {
     std::string line_str = std::to_string(line);
     oss << "    " << std::string(line_str.size(), ' ') << " | ";
     int caret_pos = col > 1 ? col - 1 : 0;
+    // Preserve leading tabs so the caret aligns with the rendered source line.
     for (int i = 0; i < caret_pos && i < static_cast<int>(text.size()); ++i) {
         oss << (text[static_cast<size_t>(i)] == '\t' ? '\t' : ' ');
     }
@@ -104,6 +109,7 @@ size_t DiagnosticEngine::warningCount() const {
     return c;
 }
 
+// Formats each diagnostic as "Phase Severity [file:line:col]: message" plus snippet.
 void DiagnosticEngine::printText(std::ostream& os) const {
     for (const auto& d : diags_) {
         os << phaseToString(d.phase) << " " << severityToString(d.severity)
@@ -115,6 +121,7 @@ void DiagnosticEngine::printText(std::ostream& os) const {
     }
 }
 
+// Serializes all collected diagnostics as a JSON array via JsonWriter.
 std::string DiagnosticEngine::toJson() const {
     JsonWriter jw;
     jw.beginArray();

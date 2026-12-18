@@ -1,10 +1,16 @@
 <!DOCTYPE html>
+<!--
+  PrismCC++ Interactive Compiler Workbench
+  Single-file frontend served by ui/server.py. Provides a C++ source editor,
+  stdin/native execution console, and 7 phase-inspection tabs.
+-->
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>PrismCC++ | Interactive Compiler Workbench</title>
 <style>
+  /* Theme palette, typography tokens, and base reset */
   :root {
     --bg: #0b0f19;
     --panel: #111827;
@@ -31,6 +37,7 @@
     flex-direction: column;
     overflow: hidden;
   }
+  /* Top navigation bar, branding, and toolbar controls */
   header {
     display: flex;
     align-items: center;
@@ -105,6 +112,7 @@
     padding: 5px 10px;
     border-radius: 6px;
   }
+  /* Two-column split workspace, source editor, and line-number gutter */
   .workspace {
     flex: 1;
     display: grid;
@@ -166,6 +174,7 @@
     tab-size: 4;
     overflow: auto;
   }
+  /* Bottom-left stdin input and native stdout/diagnostics terminal */
   .io-section {
     height: 220px;
     display: flex;
@@ -205,6 +214,7 @@
     white-space: pre-wrap;
     background: #070b14;
   }
+  /* Right-pane phase inspection tabs */
   .tabs {
     display: flex;
     background: var(--panel);
@@ -234,6 +244,7 @@
     background: #0d1322;
   }
   .hidden { display: none !important; }
+  /* Data tables, KPI summary cards, and monospace code views */
   table {
     width: 100%;
     border-collapse: collapse;
@@ -286,6 +297,7 @@
     grid-template-columns: 1fr 1fr;
     gap: 14px;
   }
+  /* Semantic memory layout cards, AST tree, filter input, and CFG SVG */
   .layout-card {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -333,6 +345,7 @@
 </style>
 </head>
 <body>
+<!-- Top bar: project identity, example selector, -O1 toggle, and action buttons -->
 <header>
   <div class="brand">
     <div class="logo">P++</div>
@@ -355,6 +368,7 @@
 </header>
 
 <div class="workspace">
+  <!-- Left pane: source editor with synced gutter + stdin/console I/O panel -->
   <div class="left-pane">
     <div class="pane-header">
       <span>PrismCC++ Source Editor</span>
@@ -379,6 +393,7 @@
     </div>
   </div>
 
+  <!-- Right pane: 7-tab compiler pipeline inspector -->
   <div class="right-pane">
     <div class="tabs">
       <button class="tab-btn active" onclick="switchTab('tokens', this)">1. Lexer Tokens</button>
@@ -404,8 +419,10 @@
 </div>
 
 <script>
+// Cached response from the most recent /api/compile call (used by copyAsm, etc.).
 let lastData = null;
 
+// Escape HTML metacharacters before interpolating compiler/program text into innerHTML.
 function escHtml(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;")
@@ -414,6 +431,7 @@ function escHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+// Rebuild the line-number gutter to match the current line count in the editor.
 function updateLineNumbers() {
   const ed = document.getElementById("codeEditor");
   const lines = ed.value.split("\n").length;
@@ -422,6 +440,7 @@ function updateLineNumbers() {
   document.getElementById("lineNums").innerText = buf.join("\n");
 }
 
+// Keep gutter lines and vertical scroll synced; intercept Tab to insert 4 spaces.
 document.getElementById("codeEditor").addEventListener("input", updateLineNumbers);
 document.getElementById("codeEditor").addEventListener("scroll", function() {
   document.getElementById("lineNums").scrollTop = this.scrollTop;
@@ -436,6 +455,7 @@ document.getElementById("codeEditor").addEventListener("keydown", function(e) {
   }
 });
 
+// Activate the selected phase tab button and reveal its matching panel.
 function switchTab(id, btn) {
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
   btn.classList.add("active");
@@ -443,6 +463,7 @@ function switchTab(id, btn) {
   document.getElementById("tab-" + id).classList.remove("hidden");
 }
 
+// Fetch team info and example list on load, then open and run the first example.
 async function init() {
   const res = await fetch("/api/info");
   const info = await res.json();
@@ -466,6 +487,7 @@ async function init() {
   }
 }
 
+// Load a bundled .cpp example into the editor via GET /api/example.
 async function loadExample(name) {
   const res = await fetch("/api/example?name=" + encodeURIComponent(name));
   const data = await res.json();
@@ -475,6 +497,7 @@ async function loadExample(name) {
   }
 }
 
+// Submit editor source to POST /api/compile and refresh all inspector views.
 async function compileSource(doRun) {
   const code = document.getElementById("codeEditor").value;
   const opt = document.getElementById("optToggle").checked;
@@ -491,6 +514,7 @@ async function compileSource(doRun) {
   renderAll(data);
 }
 
+// Update status badge, timing, console output, and every compiler-phase tab.
 function renderAll(d) {
   const badge = document.getElementById("statusBadge");
   const timing = document.getElementById("timingInfo");
@@ -531,6 +555,7 @@ function renderAll(d) {
   renderAsm(d.assembly || "");
 }
 
+// Render the searchable lexer token stream table (Tab 1).
 function renderTokens(tokens) {
   const el = document.getElementById("tab-tokens");
   el.innerHTML = `
@@ -545,6 +570,7 @@ function renderTokens(tokens) {
     </table>`;
 }
 
+// Filter visible token table rows using a case-insensitive substring match.
 function filterTokens() {
   const q = document.getElementById("tokFilter").value.toLowerCase();
   document.querySelectorAll("#tokTable tbody tr").forEach(tr => {
@@ -552,6 +578,7 @@ function filterTokens() {
   });
 }
 
+// Recursively render an AST node as a collapsible <details> subtree (or leaf row).
 function renderAstNode(node) {
   if (!node) return "";
   const typeTag = node.type ? ` <span class="ast-type">: ${escHtml(node.type)}</span>` : "";
@@ -564,6 +591,7 @@ function renderAstNode(node) {
   </details>`;
 }
 
+// Render the side-by-side interactive AST and ASCII AST dump (Tab 2).
 function renderAST(ast, astText) {
   const el = document.getElementById("tab-ast");
   if (!ast) { el.innerHTML = `<p class="diag-err">No AST available due to syntax errors.</p>`; return; }
@@ -580,6 +608,7 @@ function renderAST(ast, astText) {
     </div>`;
 }
 
+// Render struct/class memory layouts and the cactus-stack symbol table (Tab 3).
 function renderSemantic(sem) {
   const el = document.getElementById("tab-semantic");
   if (!sem) { el.innerHTML = `<p style="color:var(--muted)">Semantic analysis did not run.</p>`; return; }
@@ -620,6 +649,7 @@ function renderSemantic(sem) {
   el.innerHTML = `<div class="split-2"><div>${layoutsHtml}</div><div>${scopesHtml}</div></div>`;
 }
 
+// Render raw vs. optimized Three-Address Code side by side (Tab 4).
 function renderTAC(rawText, optText, rawJson, optJson) {
   const el = document.getElementById("tab-tac");
   if (!rawText) { el.innerHTML = `<p style="color:var(--muted)">IR generation requires error-free semantic analysis.</p>`; return; }
@@ -636,6 +666,7 @@ function renderTAC(rawText, optText, rawJson, optJson) {
     </div>`;
 }
 
+// Render a function's Control Flow Graph as an inline SVG in a 3-column grid.
 function renderCfgSvg(cfg) {
   const blocks = cfg.blocks || [];
   if (blocks.length === 0) return "";
@@ -651,6 +682,7 @@ function renderCfgSvg(cfg) {
     return { x: 20 + c * (bw + gx), y: 20 + r * (bh + gy), b };
   });
 
+  // Draw directed edges between block centers; assumes succs are 0-based indices into blocks.
   let edges = "";
   pos.forEach((p, idx) => {
     (p.b.succs || []).forEach(sId => {
@@ -681,6 +713,7 @@ function renderCfgSvg(cfg) {
   </div>`;
 }
 
+// Render optimizer KPI metrics, pass counts, post-opt CFGs, and edit log (Tab 5).
 function renderOptimizer(opt, cfgs) {
   const el = document.getElementById("tab-opt");
   if (!opt) { el.innerHTML = `<p style="color:var(--muted)">No optimization data.</p>`; return; }
@@ -709,6 +742,7 @@ function renderOptimizer(opt, cfgs) {
     </table>`;
 }
 
+// Render the emitted x86-64 Intel-syntax assembly with a copy button (Tab 6).
 function renderAsm(asm) {
   const el = document.getElementById("tab-asm");
   if (!asm) { el.innerHTML = `<p style="color:var(--muted)">No assembly generated.</p>`; return; }
@@ -720,12 +754,14 @@ function renderAsm(asm) {
     <pre class="code-view" style="max-height:70vh;">${escHtml(asm)}</pre>`;
 }
 
+// Copy the most recently compiled assembly text to the clipboard.
 function copyAsm() {
   if (lastData && lastData.assembly) {
     navigator.clipboard.writeText(lastData.assembly);
   }
 }
 
+// Trigger POST /api/report, display the generated Markdown, and switch to Tab 7.
 async function generateReport() {
   document.getElementById("statusBadge").textContent = "Generating report...";
   const res = await fetch("/api/report", {

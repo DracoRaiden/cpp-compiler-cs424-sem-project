@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# PrismCC++ end-to-end test suite (invoked via `make test`).
+# Requires a built ./prismcc binary, build/parser.output, and python3.
+
+# Run from the repository root regardless of the caller's working directory.
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 PASS=0
 FAIL=0
 
+# Record and print a passing test assertion.
 pass() {
     echo "[PASS] $1"
     PASS=$((PASS + 1))
 }
 
+# Record and print a failing test assertion (does not abort remaining tests).
 fail() {
     echo "[FAIL] $1"
     FAIL=$((FAIL + 1))
@@ -52,6 +58,7 @@ else
     fail "Optimizer missed expected passes on 02_struct_matrix_ops.cpp"
 fi
 
+# Extract the numeric percentage from "Reduction: X%" and compare as float via awk.
 pct="$(echo "$opt_report" | awk -F: '/^Reduction/{gsub(/[% ]/, "", $2); print $2}')"
 if awk "BEGIN{exit !($pct > 0)}"; then
     pass "Optimizer achieved positive IR reduction (${pct}%)"
@@ -60,6 +67,7 @@ else
 fi
 
 # 4. Verify semantic error detection on 04_semantic_error_demo.cpp
+# Temporarily disable errexit because prismcc is expected to return non-zero here.
 set +e
 err_out="$(./prismcc examples/04_semantic_error_demo.cpp 2>&1)"
 err_rc=$?
@@ -164,6 +172,7 @@ int main() {
     return 0;
 }
 EOF
+# Compile to a standalone binary so stdin can be piped directly into it.
 ./prismcc /tmp/prism_test_cin.cpp --bin /tmp/prism_test_cin_bin
 cin_out="$(printf "21 4.5\n" | /tmp/prism_test_cin_bin)"
 if [ "$cin_out" = "42 6" ]; then
@@ -179,6 +188,7 @@ int main() {
     return 0;
 }
 EOF
+# Allow non-zero exit from prismcc and verify the JSON payload reports diagnostics.
 set +e
 json_err="$(./prismcc /tmp/prism_test_err.cpp --json 2>/dev/null)"
 set -e
@@ -196,9 +206,11 @@ else
     fail "Report pack generation failed"
 fi
 
+# Remove temporary test programs and compiled binary before printing summary.
 rm -f /tmp/prism_test_*.cpp /tmp/prism_test_cin_bin
 
 echo "============================================================"
 echo "  Test Summary: $PASS passed, $FAIL failed"
 echo "============================================================"
+# Exit non-zero if any test failed.
 [ $FAIL -eq 0 ]

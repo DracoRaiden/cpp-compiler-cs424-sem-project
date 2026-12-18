@@ -1,3 +1,12 @@
+// =============================================================================
+// Phase 3: Two-Pass Semantic Analyzer & Memory Layout Engine Implementation
+//
+// Validates types, scoping, access control, lvalue/const rules, and control
+// flow, while populating TypeRegistry, SymbolTable, and semantic AST fields
+// (inferred types, unique IR names, byte offsets/sizes, mangled callees, and
+// implicit widening flags) consumed by downstream IR generation.
+// =============================================================================
+
 #include "semantic/semantic_analyzer.hpp"
 #include "common/json_writer.hpp"
 
@@ -19,6 +28,8 @@ bool SemanticAnalyzer::analyze(Program& prog) {
     return !diag_.hasErrors();
 }
 
+/// Resolves a syntactic TypeRef into a SemType, enforcing `void` and array-bound rules.
+/// Array parameters may omit `dim1` (pointer decay), whereas 2D arrays always require `dim2`.
 SemType SemanticAnalyzer::resolveTypeRef(const TypeRef& tr, bool allow_void) {
     SemType st;
     if (tr.base_name == "int") st.kind = BaseTypeKind::Int;
@@ -45,6 +56,7 @@ SemType SemanticAnalyzer::resolveTypeRef(const TypeRef& tr, bool allow_void) {
                           "Invalid use of 'void' type");
         return SemType::makeError();
     }
+    // 1D/2D array parameters may omit their first bound, which decays to a pointer.
     if (st.array_dims >= 1 && !st.is_array_param && st.dim1 <= 0) {
         diag_.reportError(DiagPhase::Semantic, tr.line, tr.col,
                           "Array dimension must be a positive integer");
@@ -58,6 +70,8 @@ SemType SemanticAnalyzer::resolveTypeRef(const TypeRef& tr, bool allow_void) {
     return st;
 }
 
+/// Pass 3A: Registers all user-defined types, computes class layouts and member
+/// signatures, registers global function prototypes, and analyzes globals.
 void SemanticAnalyzer::pass3A_RegisterTypesAndPrototypes(Program& prog) {
     // 1. Register empty class/struct skeletons first so cross-references resolve
     for (auto& d : prog.decls) {
@@ -123,6 +137,8 @@ void SemanticAnalyzer::pass3A_RegisterTypesAndPrototypes(Program& prog) {
     }
 }
 
+/// Resolves struct/class fields, iterative byte offsets/sizes, and mangled
+/// constructors/methods across three sub-passes (A: fields, B: layout, C: methods).
 void SemanticAnalyzer::computeClassLayouts(Program& prog) {
     // Iterative resolution to handle nested structs declared in any order
     std::vector<ClassDecl*> classes;
@@ -143,6 +159,7 @@ void SemanticAnalyzer::computeClassLayouts(Program& prog) {
                 continue;
             }
             SemType ft = resolveTypeRef(f->type, false);
+            // Reject direct self-containment (infinite size); indirect references are not supported.
             if (ft.kind == BaseTypeKind::UserType && ft.user_type_name == cd->name) {
                 diag_.reportError(DiagPhase::Semantic, f->line, f->col,
                                   "Field '" + f->name + "' cannot have incomplete self-type '" + cd->name + "'");
@@ -159,7 +176,9 @@ void SemanticAnalyzer::computeClassLayouts(Program& prog) {
         }
     }
 
-    // Pass B: compute offsets & sizes iteratively so nested structs get exact sizes
+    // Pass B: compute offsets & sizes iteratively so nested structs get exact sizes.
+    // Running classes.size() + 1 passes guarantees propagation along any acyclic
+    // containment chain regardless of declaration order.
     for (size_t pass = 0; pass <= classes.size(); ++pass) {
         for (ClassDecl* cd : classes) {
             ClassLayout* cl = types_.getTypeMutable(cd->name);
@@ -176,6 +195,7 @@ void SemanticAnalyzer::computeClassLayouts(Program& prog) {
                 }
                 offset += sz;
             }
+            // Empty structs/classes still occupy one 8-byte slot for distinct addressability.
             cl->byte_size = (offset > 0) ? offset : 8;
         }
     }
@@ -204,6 +224,8 @@ void SemanticAnalyzer::computeClassLayouts(Program& prog) {
                                       "Duplicate constructor with " + std::to_string(m->params.size()) +
                                       " parameter(s) in '" + cd->name + "'");
                 }
+                // Constructors are overloaded by arity only: the first gets "Class__Class",
+                // and additional overloads append "_<param_count>" for unique IR symbols.
                 std::string suffix = cl->constructors.empty()
                                          ? ""
                                          : ("_" + std::to_string(m->params.size()));
@@ -239,6 +261,8 @@ void SemanticAnalyzer::computeClassLayouts(Program& prog) {
     }
 }
 
+/// Pass 3B: Analyzes all class method/constructor bodies and top-level function
+/// bodies, and verifies that a `main` entry point exists.
 void SemanticAnalyzer::pass3B_VerifyBodies(Program& prog) {
     bool has_main = false;
     for (auto& d : prog.decls) {
@@ -259,6 +283,8 @@ void SemanticAnalyzer::pass3B_VerifyBodies(Program& prog) {
     }
 }
 
+/// Type-checks a class method or constructor inside a new scope containing an
+/// implicit `this` pointer followed by its explicit parameters.
 void SemanticAnalyzer::analyzeMethod(const ClassLayout& cls, MethodDecl& m) {
     current_class_ = cls.name;
     current_return_type_ = m.sem_return_type;
@@ -293,12 +319,15 @@ void SemanticAnalyzer::analyzeMethod(const ClassLayout& cls, MethodDecl& m) {
     }
 
     if (m.body) {
+        // Reuse the method scope so parameters and top-level body locals share one scope
+        // (matching C++, where a local cannot redeclare a parameter name).
         analyzeBlock(*m.body, false);
     }
     symtab_.exitScope();
     current_class_.clear();
 }
 
+/// Type-checks a top-level function inside a new scope containing its parameters.
 void SemanticAnalyzer::analyzeFunc(FuncDecl& f) {
     current_class_.clear();
     current_return_type_ = f.sem_return_type;
@@ -322,11 +351,13 @@ void SemanticAnalyzer::analyzeFunc(FuncDecl& f) {
     }
 
     if (f.body) {
+        // Share the function scope with parameters to forbid redeclaring parameter names.
         analyzeBlock(*f.body, false);
     }
     symtab_.exitScope();
 }
 
+/// Analyzes a compound statement block, optionally opening a nested lexical scope.
 void SemanticAnalyzer::analyzeBlock(BlockStmt& blk, bool create_scope) {
     if (create_scope) {
         symtab_.enterScope("block");
@@ -339,6 +370,8 @@ void SemanticAnalyzer::analyzeBlock(BlockStmt& blk, bool create_scope) {
     }
 }
 
+/// Resolves and checks a global or local variable/constant declaration, including
+/// `const` initialization, scalar initializers, constructor calls, and unique IR naming.
 void SemanticAnalyzer::analyzeVarDecl(VarDecl& vd, bool is_global) {
     SemType vt = resolveTypeRef(vd.type, false);
     vd.sem_type = vt;
@@ -381,6 +414,7 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl& vd, bool is_global) {
                                           std::to_string(vd.ctor_args.size()) + " argument(s)");
                     }
                 } else {
+                    // Enforce private constructor access (struct members default to public, class to private).
                     if (ctor->access == AccessSpec::Private && current_class_ != cl->name) {
                         diag_.reportError(DiagPhase::Semantic, vd.line, vd.col,
                                           "Cannot invoke private constructor of class '" + cl->name + "'");
@@ -423,6 +457,8 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl& vd, bool is_global) {
     }
 }
 
+/// Dispatches semantic checking for statements, managing `for` scopes, `loop_depth_`
+/// for `break`/`continue`, return-type checks, and `cout`/`cin` operand rules.
 void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
     if (auto* s = dynamic_cast<BlockStmt*>(&stmt)) {
         analyzeBlock(*s, true);
@@ -444,6 +480,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
             diag_.reportError(DiagPhase::Semantic, s->cond->line, s->cond->col,
                               "Condition in 'while' must be scalar/boolean, got '" + ct.toString() + "'");
         }
+        // `loop_depth_` only wraps the body so `break`/`continue` in header/condition are invalid.
         loop_depth_++;
         analyzeStmt(*s->body);
         loop_depth_--;
@@ -528,6 +565,8 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
     }
 }
 
+/// Recursively infers and validates the type of an expression, annotating the AST
+/// node with resolved bindings, widening flags, strides, and member offsets.
 SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
     if (dynamic_cast<IntLitExpr*>(&expr)) {
         expr.inferred_type = SemType::makeInt();
@@ -574,7 +613,7 @@ SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
                 }
             }
         }
-        // 3. Check global scope
+        // 3. Check global scope (reject bare function names used as value expressions)
         sym = symtab_.lookup(id->name);
         if (sym && sym->kind != SymbolKind::Function) {
             id->inferred_type = sym->type;
@@ -668,6 +707,7 @@ SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
             bin->inferred_type = SemType::makeError();
             return bin->inferred_type;
         }
+        // Usual arithmetic promotion: if either operand is float, widen the other to float.
         bool is_float = (lt.kind == BaseTypeKind::Float || rt.kind == BaseTypeKind::Float);
         if (is_float) {
             if (lt.kind != BaseTypeKind::Float) bin->lhs->widen_to_float = true;
@@ -747,6 +787,8 @@ SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
         int elem_bytes = types_.scalarByteSize(elem_scalar);
 
         if (bt.array_dims == 2) {
+            // Subscripting a 2D array once yields a 1D row view (pointer-like, not an lvalue)
+            // whose stride spans an entire row of `dim2` elements.
             SemType view = elem_scalar;
             view.array_dims = 1;
             view.dim1 = bt.dim2;
@@ -787,6 +829,7 @@ SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
             mem->inferred_type = SemType::makeError();
             return mem->inferred_type;
         }
+        // Enforce access control (defaults set by parser: struct = public, class = private).
         if (fi->access == AccessSpec::Private && current_class_ != cl->name) {
             diag_.reportError(DiagPhase::Semantic, mem->line, mem->col,
                               "Cannot access private member '" + mem->member_name +
@@ -871,6 +914,7 @@ SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
 
     if (auto* mc = dynamic_cast<MethodCallExpr*>(&expr)) {
         SemType bt = analyzeExpr(*mc->base);
+        // Pre-analyze arguments so errors inside arguments are still reported on bad receivers.
         for (auto& a : mc->args) analyzeExpr(*a);
         if (bt.isError()) {
             mc->inferred_type = SemType::makeError();
@@ -926,6 +970,9 @@ SemType SemanticAnalyzer::analyzeExpr(Expr& expr) {
     return expr.inferred_type;
 }
 
+/// Returns true if `e` denotes an assignable storage location (non-array identifier,
+/// final scalar/object array subscript, or non-array member field). Sets `out_is_const`
+/// when `e` refers to a `const` variable/constant (excluding implicit `this` fields).
 bool SemanticAnalyzer::isLValue(const Expr* e, bool* out_is_const) const {
     if (out_is_const) *out_is_const = false;
     if (auto* id = dynamic_cast<const IdExpr*>(e)) {
@@ -945,9 +992,13 @@ bool SemanticAnalyzer::isLValue(const Expr* e, bool* out_is_const) const {
     return false;
 }
 
+/// Checks whether `rhs` can be assigned/initialized/returned into `target`.
+/// Allows implicit widening (integral -> float, setting `*out_widen`), same-category
+/// scalar assignments, and identical user-defined types; rejects narrowing (float -> integral).
 bool SemanticAnalyzer::checkAssignable(const SemType& target, const SemType& rhs, bool* out_widen,
                                        int line, int col, const std::string& ctx) {
     if (out_widen) *out_widen = false;
+    // Suppress cascading diagnostics when an earlier subexpression already failed.
     if (target.isError() || rhs.isError()) return true;
 
     if (target.isFloatScalar() && rhs.isIntegralScalar()) {
@@ -970,6 +1021,9 @@ bool SemanticAnalyzer::checkAssignable(const SemType& target, const SemType& rhs
     return false;
 }
 
+/// Checks call-argument compatibility without emitting diagnostics.
+/// Array parameters require matching rank, element type, and inner dimension (`dim2`) for 2D arrays;
+/// scalars allow implicit integral -> float widening and reject narrowing float -> integral.
 bool SemanticAnalyzer::checkArgCompatible(const SemType& param, const SemType& arg, bool* out_widen) {
     if (out_widen) *out_widen = false;
     if (param.isError() || arg.isError()) return true;
@@ -993,14 +1047,17 @@ bool SemanticAnalyzer::checkArgCompatible(const SemType& param, const SemType& a
     return false;
 }
 
+/// Returns true if `t` can appear in a boolean context (conditions and `!`/`&&`/`||`).
 bool SemanticAnalyzer::isBoolCompatible(const SemType& t) const {
     return t.isError() || t.isNumericScalar();
 }
 
+/// Returns combined human-readable dumps of the symbol table and class memory layouts.
 std::string SemanticAnalyzer::dumpText() const {
     return symtab_.toText() + "\n" + types_.memoryLayoutToText();
 }
 
+/// Returns a combined JSON object containing the pre-serialized `scopes` and `layouts` arrays.
 std::string SemanticAnalyzer::dumpJson() const {
     JsonWriter jw;
     jw.beginObject();

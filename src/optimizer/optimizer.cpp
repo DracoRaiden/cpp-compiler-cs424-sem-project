@@ -1,3 +1,12 @@
+// Phase 5 (CFG Construction & 5-Pass Fixpoint Optimizer) — PrismCC++
+// Implements the 5-iteration intraprocedural fixpoint optimizer:
+//   Pass 1: Constant Folding
+//   Pass 2: Constant & Copy Propagation
+//   Pass 3: Algebraic Simplification & Strength Reduction
+//   Pass 4: Local Common Subexpression Elimination (CSE)
+//   Pass 5: Dead Code & Unreachable Block Removal (BFS + backward liveness)
+// Also handles alias-safe invalidation and text/JSON telemetry output.
+
 #include "optimizer/optimizer.hpp"
 #include "common/json_writer.hpp"
 
@@ -14,6 +23,7 @@ namespace prismcc {
 
 namespace {
 
+// Parses an optional-sign base-10 integer literal, storing its value in `out`.
 bool isIntLiteral(const std::string& s, long long* out = nullptr) {
     if (s.empty()) return false;
     size_t idx = 0;
@@ -28,6 +38,8 @@ bool isIntLiteral(const std::string& s, long long* out = nullptr) {
     return true;
 }
 
+// Parses a floating-point literal (requires `.`, `e`, or `E` so plain integers
+// are not misclassified as floats).
 bool isFloatLiteral(const std::string& s, double* out = nullptr) {
     if (s.empty()) return false;
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
@@ -41,6 +53,7 @@ bool isFloatLiteral(const std::string& s, double* out = nullptr) {
     return true;
 }
 
+// Accepts either an integer or floating-point literal, returning it as double.
 bool isNumericLiteral(const std::string& s, double* out = nullptr) {
     long long iv = 0;
     if (isIntLiteral(s, &iv)) {
@@ -50,6 +63,8 @@ bool isNumericLiteral(const std::string& s, double* out = nullptr) {
     return isFloatLiteral(s, out);
 }
 
+// Returns true if `s` names a variable/temporary (excludes `@` string/symbol
+// literals and numeric constants).
 bool isVariableOperand(const std::string& s) {
     if (s.empty()) return false;
     if (s[0] == '@') return false;
@@ -57,6 +72,8 @@ bool isVariableOperand(const std::string& s) {
     return true;
 }
 
+// Formats a folded double with a guaranteed decimal/exponent marker so later
+// passes continue to recognize it as a float literal; clamps NaN/Inf to "0.0".
 std::string formatOptFloat(double v) {
     if (std::isnan(v) || std::isinf(v)) return "0.0";
     std::ostringstream oss;
@@ -69,6 +86,8 @@ std::string formatOptFloat(double v) {
     return s;
 }
 
+// Returns true when `n` is a power of two in (1, 2^30], writing its exponent
+// `k` to `out_shift` for strength reduction (`x * 2^k -> x << k`).
 bool isPowerOfTwo(long long n, int* out_shift) {
     if (n <= 1 || n > (1LL << 30)) return false;
     if ((n & (n - 1)) != 0) return false;
@@ -78,6 +97,8 @@ bool isPowerOfTwo(long long n, int* out_shift) {
     return true;
 }
 
+// Returns true for value-producing ops that are safe to drop in dead-store
+// elimination when their destination is unused (excludes calls, stores, I/O).
 bool isPureDefOp(TACOp op) {
     switch (op) {
         case TACOp::ASSIGN:
@@ -105,6 +126,8 @@ bool isPureDefOp(TACOp op) {
     }
 }
 
+// Scans `fn` for variables whose address is taken via `ADDR_OF`. These may be
+// mutated or read through pointers and therefore require conservative handling.
 std::unordered_set<std::string> collectAddrTakenVars(const TACFunction& fn) {
     std::unordered_set<std::string> s;
     for (const auto& ins : fn.instrs) {
@@ -117,6 +140,7 @@ std::unordered_set<std::string> collectAddrTakenVars(const TACFunction& fn) {
 
 }  // namespace
 
+// Records a single IR rewrite in the transformation log and pass counter map.
 void Optimizer::recordTransform(int iter, const std::string& pass, const std::string& func,
                                 const std::string& bb, const std::string& before, const std::string& after) {
     OptLogEntry entry;
@@ -130,6 +154,9 @@ void Optimizer::recordTransform(int iter, const std::string& pass, const std::st
     metrics_.pass_counts[pass]++;
 }
 
+// Drives the 5-pass fixpoint optimizer over every function in `input` (capped
+// at 5 iterations per function, stopping early once an iteration makes no
+// changes). Recomputes `addr_taken` each round in case `ADDR_OF` was pruned.
 TACProgram Optimizer::optimize(const TACProgram& input, bool enabled) {
     log_.clear();
     metrics_ = OptMetrics();
@@ -157,6 +184,8 @@ TACProgram Optimizer::optimize(const TACProgram& input, bool enabled) {
         std::unordered_set<std::string> addr_taken = collectAddrTakenVars(fn);
         for (int iter = 1; iter <= 5; ++iter) {
             bool changed = false;
+            // Use bitwise OR (`|=`) rather than `||` so all 5 passes execute
+            // every iteration instead of short-circuiting after the first change.
             changed |= passConstantFolding(fn, iter);
             changed |= passConstantAndCopyProp(fn, iter, addr_taken);
             changed |= passAlgebraicAndStrength(fn, iter);
@@ -179,6 +208,10 @@ TACProgram Optimizer::optimize(const TACProgram& input, bool enabled) {
     return out;
 }
 
+// Pass 1 — Constant Folding.
+// Evaluates compile-time constant integer and float operations (binary, unary,
+// `I2F`) into `ASSIGN`, and folds constant `IF_FALSE`/`IF_TRUE` branches into
+// unconditional `GOTO` or `NOP` (later stripped by Pass 5).
 bool Optimizer::passConstantFolding(TACFunction& fn, int iter) {
     bool changed = false;
     FunctionCFG cfg = buildFunctionCFG(fn);
@@ -197,6 +230,7 @@ bool Optimizer::passConstantFolding(TACFunction& fn, int iter) {
                         case TACOp::ADD: res = a + b; break;
                         case TACOp::SUB: res = a - b; break;
                         case TACOp::MUL: res = a * b; break;
+                        // Guard against div/mod by zero and out-of-range shifts.
                         case TACOp::DIV: if (b != 0) res = a / b; else folded = false; break;
                         case TACOp::MOD: if (b != 0) res = a % b; else folded = false; break;
                         case TACOp::SHL: if (b >= 0 && b < 63) res = (a << b); else folded = false; break;
@@ -282,6 +316,7 @@ bool Optimizer::passConstantFolding(TACFunction& fn, int iter) {
                     if (folded) {
                         ins.op = TACOp::ASSIGN;
                         if (bool_res) {
+                            // Float comparisons produce an integer boolean (0/1).
                             ins.src1 = std::to_string(ires);
                             ins.is_float = false;
                         } else {
@@ -313,6 +348,7 @@ bool Optimizer::passConstantFolding(TACFunction& fn, int iter) {
                     }
                 }
             }
+            // Handle `I2F` even when `is_float` was left unset on the instruction.
             if (ins.op == TACOp::I2F) {
                 long long a = 0;
                 if (isIntLiteral(ins.src1, &a)) {
@@ -330,6 +366,11 @@ bool Optimizer::passConstantFolding(TACFunction& fn, int iter) {
     return changed;
 }
 
+// Pass 2 — Constant & Copy Propagation (block-local).
+// Tracks known constant literals (`const_map`) and variable aliases (`copy_map`)
+// within each basic block, preserving int/float compatibility and conservatively
+// invalidating `addr_taken` and `global_vars_` across `STORE_MEM`, `CALL`, and
+// `READ_*` instructions.
 bool Optimizer::passConstantAndCopyProp(TACFunction& fn, int iter,
                                         const std::unordered_set<std::string>& addr_taken) {
     bool changed = false;
@@ -340,6 +381,7 @@ bool Optimizer::passConstantAndCopyProp(TACFunction& fn, int iter,
         std::unordered_map<std::string, std::string> const_map;
         std::unordered_map<std::string, std::string> copy_map;
 
+        // Drops `v`'s own binding plus any copy entry whose RHS referenced `v`.
         auto invalidateVar = [&](const std::string& v) {
             const_map.erase(v);
             copy_map.erase(v);
@@ -349,6 +391,7 @@ bool Optimizer::passConstantAndCopyProp(TACFunction& fn, int iter,
             }
         };
 
+        // Conservatively kills all variables reachable via pointers or globals.
         auto invalidateAliased = [&]() {
             for (const auto& v : addr_taken) invalidateVar(v);
             for (const auto& g : global_vars_) invalidateVar(g);
@@ -389,6 +432,7 @@ bool Optimizer::passConstantAndCopyProp(TACFunction& fn, int iter,
                 }
             }
             if (ins.op == TACOp::STORE_MEM) {
+                // For `STORE_MEM`, `dst` is the target address operand (a read).
                 std::string rd = resolve(ins.dst);
                 if (rd != ins.dst) {
                     ins.dst = rd;
@@ -439,6 +483,11 @@ bool Optimizer::passConstantAndCopyProp(TACFunction& fn, int iter,
     return changed;
 }
 
+// Pass 3 — Algebraic Simplification & Strength Reduction.
+// Rewrites identity/annihilator patterns (e.g., `x + 0 -> x`, `x * 0 -> 0`,
+// `x - x -> 0`, `x % 1 -> 0`) and reduces integer multiplies by powers of two
+// (`x * 2 -> x + x`, `x * 2^k -> x << k`). Float rules stay conservative,
+// omitting `x * 0.0` and `x - x` to avoid NaN / signed-zero discrepancies.
 bool Optimizer::passAlgebraicAndStrength(TACFunction& fn, int iter) {
     bool changed = false;
     FunctionCFG cfg = buildFunctionCFG(fn);
@@ -519,6 +568,11 @@ bool Optimizer::passAlgebraicAndStrength(TACFunction& fn, int iter) {
     return changed;
 }
 
+// Pass 4 — Local Common Subexpression Elimination (CSE).
+// Maintains a per-block available-expression list keyed by `op|type|s1|s2`,
+// sorting operands for commutative ops (`ADD`, `MUL`, `EQ`, `NEQ`) so `a + b`
+// and `b + a` share the same key. Conservatively invalidates `addr_taken` and
+// `global_vars_` across `STORE_MEM`, `CALL`, and `READ_*`.
 bool Optimizer::passLocalCSE(TACFunction& fn, int iter,
                              const std::unordered_set<std::string>& addr_taken) {
     bool changed = false;
@@ -581,6 +635,7 @@ bool Optimizer::passLocalCSE(TACFunction& fn, int iter,
             if (isCSEEligible(ins.op) && isVariableOperand(ins.dst)) {
                 std::string s1 = ins.src1;
                 std::string s2 = ins.src2;
+                // Canonicalize operand order for commutative operators.
                 if (isCommutative(ins.op) && s2 < s1) {
                     std::swap(s1, s2);
                 }
@@ -632,6 +687,15 @@ bool Optimizer::passLocalCSE(TACFunction& fn, int iter,
     return changed;
 }
 
+// Pass 5 — Dead Code & Unreachable Block Removal.
+// Runs three cleanup stages:
+//   1. Remove `NOP` instructions left behind by earlier passes.
+//   2. Prune basic blocks unreachable from `BB0` via BFS.
+//   3. Solve backward CFG liveness to a fixpoint:
+//        live_out[B] = union_{S in succs(B)} live_in[S]
+//        live_in[B]  = use[B] U (live_out[B] - def[B])
+//      and remove pure definitions whose destination is dead (preserving writes
+//      to `global_vars_` and `addr_taken` variables).
 bool Optimizer::passDeadCodeAndUnreachable(TACFunction& fn, int iter,
                                            const std::unordered_set<std::string>& addr_taken) {
     bool changed = false;
@@ -716,6 +780,7 @@ bool Optimizer::passDeadCodeAndUnreachable(TACFunction& fn, int iter,
         return isVariableOperand(ins.dst) ? ins.dst : "";
     };
 
+    // Collect upward-exposed uses (`use`) and defs (`def`) per basic block.
     std::vector<std::unordered_set<std::string>> use(nb), def(nb), live_in(nb), live_out(nb);
     for (size_t b = 0; b < nb; ++b) {
         for (const auto& ins : cfg.blocks[b].instrs) {
@@ -729,6 +794,7 @@ bool Optimizer::passDeadCodeAndUnreachable(TACFunction& fn, int iter,
         }
     }
 
+    // Iterate backward until `live_in` and `live_out` stabilize for all blocks.
     bool liveness_changed = true;
     while (liveness_changed) {
         liveness_changed = false;
@@ -753,6 +819,7 @@ bool Optimizer::passDeadCodeAndUnreachable(TACFunction& fn, int iter,
         }
     }
 
+    // Walk each block backward from `live_out[b]` to drop dead pure stores.
     for (size_t b = 0; b < nb; ++b) {
         std::unordered_set<std::string> live = live_out[b];
         auto& instrs = cfg.blocks[b].instrs;
@@ -791,6 +858,7 @@ bool Optimizer::passDeadCodeAndUnreachable(TACFunction& fn, int iter,
     return changed;
 }
 
+// Formats aggregate optimization metrics and the per-rewrite log as plain text.
 std::string Optimizer::reportText() const {
     std::ostringstream oss;
     oss << "=== OPTIMIZATION TELEMETRY & SUMMARY ===\n";
@@ -822,6 +890,7 @@ std::string Optimizer::reportText() const {
     return oss.str();
 }
 
+// Serializes `metrics_` and `log_` as a JSON object for external tools/UI.
 std::string Optimizer::telemetryToJson() const {
     JsonWriter jw;
     jw.beginObject();
